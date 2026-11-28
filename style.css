@@ -188,7 +188,13 @@ input.cp-hue::-moz-range-thumb { box-sizing: border-box; width: 16px; height: 16
   padding: 8px 14px; border-radius: 12px; background: #fff; border: 1px solid var(--lav-line); color: var(--navy);
   font: 600 12px var(--font-ui); box-shadow: var(--shadow); display: none; text-align: center;
 }
-#hint.show { display: block; }
+#hint.show { display: block; animation: hintIn .18s ease-out; }
+@keyframes hintIn { from { opacity: 0; transform: translateX(-50%) translateY(-4px); } to { opacity: 1; transform: translateX(-50%); } }
+
+/* polish: tool buttons ease between states and give a small press effect */
+.tool-btn, .sq-btn { transition: background .15s, color .15s, transform .1s; }
+.tool-btn:active, .sq-btn:active { transform: scale(.94); }
+#selBar { transition: opacity .15s; }
 
 #selBar { position: absolute; z-index: 22; display: none; gap: 6px; padding: 6px; border-radius: 14px; background: var(--lav); box-shadow: var(--shadow-lg); }
 #selBar.show { display: flex; }

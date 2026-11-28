@@ -96,6 +96,9 @@
   let pinch = null, ignoreUntilUp = false;
   let editor = null;                // on-canvas text editor
   let pop = { kind: null, anchor: null };
+  let guides = [];                  // alignment guide lines shown while dragging: { x } or { y } (world units)
+  let snapTarget = null;            // the point a drag is currently snapped to (shown as a ring)
+  let holdTimer = 0;                // "hold still to turn the stroke into a clean shape"
 
   /* ---------------------------------------------------------
      4. View helpers (pan / zoom)
@@ -454,7 +457,8 @@
       if (o.hidden && !showHidden) continue;
       const moved = drag && drag.type === 'move' && sel.includes(o);
       if (moved) { ctx.save(); ctx.translate(drag.dx, drag.dy); }
-      drawObject(ctx, o);
+      const live = drag && drag.type === 'move' && !moved && isConnector(o) ? followLinks(o, drag.ids, drag.dx, drag.dy) : o;   // attached lines follow
+      drawObject(ctx, live);
       if (moved) ctx.restore();
     }
     updateSelBar();
@@ -471,6 +475,9 @@
     if (drag && drag.type === 'shape') {
       drawObject(ov, { type: 'shape', kind: state.shape.kind, a: drag.a, b: drag.b, color: state.shape.color, size: state.shape.size, dash: state.shape.dash });
     }
+
+    // a hand-drawn stroke that was recognised as a clean shape
+    if (drag && drag.type === 'stroke' && drag.snapped) drawObject(ov, drag.snapped);
 
     // selection area (only a dotted trail for free-form)
     if (drag && drag.type === 'region') {
@@ -489,6 +496,16 @@
       ov.save();
       ov.strokeStyle = '#000455'; ov.lineWidth = 1.5 * px; ov.setLineDash([6 * px, 4 * px]);
       ov.strokeRect(bb.x0, bb.y0, bb.x1 - bb.x0, bb.y1 - bb.y0);
+      ov.restore();
+    }
+
+    // alignment guides and the snap ring
+    if (guides.length || snapTarget) {
+      ov.save();
+      ov.strokeStyle = '#E6006E'; ov.lineWidth = px; ov.setLineDash([5 * px, 4 * px]);
+      const L = 20000 * px;
+      for (const g of guides) { ov.beginPath(); if (g.x !== undefined) { ov.moveTo(g.x, -b.oy * px - L); ov.lineTo(g.x, -b.oy * px + L); } else { ov.moveTo(-b.ox * px - L, g.y); ov.lineTo(-b.ox * px + L, g.y); } ov.stroke(); }
+      if (snapTarget) { ov.setLineDash([]); ov.lineWidth = 2 * px; ov.beginPath(); ov.arc(snapTarget.x, snapTarget.y, 7 * px, 0, TAU); ov.stroke(); }
       ov.restore();
     }
 
@@ -622,7 +639,7 @@
   }
   function duplicateSelection() {
     if (!sel.length) return;
-    const copies = sel.map(o => translateObj(o, 24 / board().s, 24 / board().s));
+    const copies = sel.map(o => { const n = translateObj(o, 24 / board().s, 24 / board().s); if (n.id) n.id = newId(); delete n.la; delete n.lb; return n; });
     commit([...board().objects, ...copies]);
     sel = copies; requestRender();
   }
@@ -630,6 +647,10 @@
   /* ---------------------------------------------------------
      11. Pointer handling
      --------------------------------------------------------- */
+  /* one-key tool shortcuts */
+  const TOOL_KEYS = { p: 'pen', e: 'eraser', v: 'select', h: 'move', s: 'shapes', t: 'text' };
+  const TOOL_NAMES = { pen: 'Pen', eraser: 'Eraser', select: 'Select', move: 'Move', shapes: 'Geometry', text: 'Text' };
+
   function setCursor() {
     const c = { pen: 'crosshair', eraser: state.eraser.mode === 'normal' ? 'none' : 'crosshair', move: 'grab', select: 'crosshair', shapes: 'crosshair', text: 'text', backdrop: 'default', tools: state.geo.tool ? 'crosshair' : 'default' };
     ovCanvas.style.cursor = c[state.tool] || 'default';
@@ -654,8 +675,8 @@
         break;
       case 'backdrop': break;                                // the Backdrop tool only opens its dialog
       case 'move': drag = { type: 'pan', sx: s.x, sy: s.y, ox: b.ox, oy: b.oy }; ovCanvas.style.cursor = 'grabbing'; break;
-      case 'select': selectDown(w); break;
-      case 'shapes': drag = { type: 'shape', a: w, b: w }; break;
+      case 'select': selectDown(w, e.altKey); break;
+      case 'shapes': { const sp = snapPoint(w); drag = { type: 'shape', a: { x: sp.x, y: sp.y }, aid: sp.id, b: { x: sp.x, y: sp.y } }; break; }
       case 'text': drag = { type: 'text' }; break;
       case 'tools': geoDown(w); break;
     }
@@ -677,21 +698,30 @@
         for (const ev of events.length ? events : [e]) {
           const p = toWorld(pos(ev)), last = drag.obj.pts[drag.obj.pts.length - 1];
           if (Math.hypot(p.x - last.x, p.y - last.y) * b.s < 1) continue;       // skip tiny moves
+          if (drag.snapped) break;                                  // a recognised shape is fixed; ignore further wobble
           drag.obj.pts.push(p);
           drawStrokeSegment(drag.obj, drag.obj.pts.length - 1);
         }
+        if (!drag.snapped) armHold();                               // restart the hold-still timer
         requestOverlay();
         break;
       }
       case 'pan': b.ox = drag.ox + (s.x - drag.sx); b.oy = drag.oy + (s.y - drag.sy); requestRender(true); break;
-      case 'shape': drag.b = w; requestOverlay(); break;
+      case 'shape': drag.b = smartShapeEnd(drag, w, e.shiftKey); requestOverlay(); break;
       case 'region': if (drag.mode === 'free') drag.pts.push(w); else drag.cur = w; requestOverlay(); break;
-      case 'move': drag.dx = w.x - drag.start.x; drag.dy = w.y - drag.start.y; requestRender(); break;
+      case 'move': {
+        let dx = w.x - drag.start.x, dy = w.y - drag.start.y;
+        if (e.shiftKey && Math.abs(dx) > 0 && Math.abs(dy) > 0) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }   // Shift: straight moves only
+        if (!e.altKey) { const r = snapMove(drag.bb, dx, dy); dx = r.dx; dy = r.dy; } else guides = [];                      // Alt: no snapping
+        drag.dx = dx; drag.dy = dy; requestRender(); requestOverlay();
+        break;
+      }
     }
   }
 
   function onUp(e) {
     pointers.delete(e.pointerId);
+    clearTimeout(holdTimer); guides = []; snapTarget = null;
     if (pinch) { if (pointers.size < 2) pinch = null; if (pointers.size === 0) ignoreUntilUp = false; return; }
     if (ignoreUntilUp) { if (pointers.size === 0) ignoreUntilUp = false; return; }
     const s = pos(e), w = toWorld(s), b = board();
@@ -700,10 +730,15 @@
     if (!d) return;
 
     switch (d.type) {
-      case 'stroke': commit([...b.objects, d.obj], false); break;      // already drawn incrementally
+      case 'stroke':
+        if (d.snapped) commit([...b.objects, { ...d.snapped, id: newId() }]);              // the clean shape replaces the rough stroke
+        else commit([...b.objects, d.obj], false);                                          // already drawn incrementally
+        break;
       case 'shape':
         if (Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) * b.s > 3) {
-          commit([...b.objects, { type: 'shape', kind: state.shape.kind, a: d.a, b: d.b, color: state.shape.color, size: state.shape.size, dash: state.shape.dash }]);
+          const o = { type: 'shape', id: newId(), kind: state.shape.kind, a: d.a, b: d.b, color: state.shape.color, size: state.shape.size, dash: state.shape.dash };
+          if (LINE_KINDS.includes(o.kind)) { if (d.aid) o.la = d.aid; if (d.bid) o.lb = d.bid; }      // line ends stuck to shapes follow them
+          commit([...b.objects, o]);
         } else requestOverlay();
         break;
       case 'region': {
@@ -712,7 +747,9 @@
           if (gone.size) commit(b.objects.filter(o => !gone.has(o))); else requestRender();
           break;
         }
-        sel = Math.hypot((d.cur || d.pts[d.pts.length - 1]).x - d.start.x, (d.cur || d.pts[d.pts.length - 1]).y - d.start.y) * b.s < 4 && d.mode !== 'free' ? [] : selectInRegion(d);
+        // a plain click selects the object under the pointer; a drag selects everything inside the area
+        const reach = d.mode === 'free' ? Math.max(...d.pts.map(p => dist(p, d.start))) : dist(d.cur, d.start);
+        if (reach * b.s < 4) { const hit = hitTest(d.start); sel = hit ? [hit] : []; } else sel = selectInRegion(d);
         requestRender();
         break;
       }
@@ -720,7 +757,13 @@
         if (Math.abs(d.dx) + Math.abs(d.dy) > 0.5) {
           const moving = new Set(sel);
           const map = new Map();
-          const next = b.objects.map(o => { if (!moving.has(o)) return o; const n = translateObj(o, d.dx, d.dy); map.set(o, n); return n; });
+          const next = b.objects.map(o => {
+            if (!moving.has(o)) return followLinks(o, d.ids, d.dx, d.dy);       // attached lines follow
+            const n = translateObj(o, d.dx, d.dy);
+            if (n.la && !d.ids.has(n.la)) delete n.la;                           // a line moved away from its shape lets go
+            if (n.lb && !d.ids.has(n.lb)) delete n.lb;
+            map.set(o, n); return n;
+          });
           commit(next);
           sel = [...map.values()];
         }
@@ -740,6 +783,7 @@
 
   /* throw away an unfinished gesture (used when a second finger lands) */
   function cancelDrag() {
+    clearTimeout(holdTimer); guides = []; snapTarget = null;
     const wasStroke = drag && drag.type === 'stroke';
     drag = null;
     if (wasStroke) requestRender();
@@ -784,13 +828,207 @@
     if (sel.length) {
       const bb = selBox(false);
       if (w.x >= bb.x0 && w.x <= bb.x1 && w.y >= bb.y0 && w.y <= bb.y1) {       // grab the selection to move it
-        drag = { type: 'move', start: w, dx: 0, dy: 0 };
+        drag = { type: 'move', start: w, dx: 0, dy: 0, bb: selRawBox(), ids: new Set(sel.filter(o => o.id).map(o => o.id)) };
         selBar.classList.remove('show');
         return;
       }
       clearSel(); requestRender();
     }
     drag = { type: 'region', mode: state.select.mode, start: w, cur: w, pts: [w] };
+  }
+
+  /* ---------------------------------------------------------
+     11b. Smart helpers: snapping, guides, shape recognition, click-to-select
+     --------------------------------------------------------- */
+  const SNAP_PX = 8;                                       // how close (screen px) before something snaps
+  const LINE_KINDS = ['line', 'arrow', 'darrow'];
+  const isConnector = o => o.type === 'shape' && LINE_KINDS.includes(o.kind);
+  let idCounter = 0;
+  const newId = () => 'o' + Date.now().toString(36) + (idCounter++).toString(36);
+  const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+
+  /* the points of an object that other things can snap to (corners, edge middles, centre, line ends) */
+  function anchorsOf(o) {
+    if (o.erase || o.type === 'stroke' || o.type === 'curve') return [];       // freehand ink has nothing to snap to
+    if (isConnector(o)) return [o.a, o.b, { x: (o.a.x + o.b.x) / 2, y: (o.a.y + o.b.y) / 2 }];
+    if (o.type === 'dot') return [{ x: o.x, y: o.y }];
+    let x0, y0, x1, y1;
+    if (o.type === 'shape') { const bx = shapeBox(o.kind, o.a, o.b); x0 = bx.x0; y0 = bx.y0; x1 = bx.x0 + bx.w; y1 = bx.y0 + bx.h; }
+    else { const bb = bboxOf(o); x0 = bb.x0; y0 = bb.y0; x1 = bb.x1; y1 = bb.y1; }
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    return [{ x: mx, y: my }, { x: mx, y: y0 }, { x: x1, y: my }, { x: mx, y: y1 }, { x: x0, y: my },
+      { x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  }
+
+  /* snaps a point to the nearest anchor of another object; otherwise lines it up with anchors (guide lines) */
+  function snapPoint(w, skip) {
+    const b = board(), thr = SNAP_PX / b.s;
+    let best = null, bd = thr, ax = null, ay = null, dx = thr, dy = thr;
+    guides = []; snapTarget = null;
+    for (const o of b.objects) {
+      if (o.hidden || (skip && skip.has(o))) continue;
+      for (const p of anchorsOf(o)) {
+        const d = dist(p, w);
+        if (d < bd) { bd = d; best = { x: p.x, y: p.y, id: o.id }; }
+        if (Math.abs(p.x - w.x) < dx) { dx = Math.abs(p.x - w.x); ax = p.x; }
+        if (Math.abs(p.y - w.y) < dy) { dy = Math.abs(p.y - w.y); ay = p.y; }
+      }
+    }
+    if (best) { snapTarget = { x: best.x, y: best.y }; return best; }
+    const r = { x: w.x, y: w.y };
+    if (ax !== null) { r.x = ax; guides.push({ x: ax }); }
+    if (ay !== null) { r.y = ay; guides.push({ y: ay }); }
+    return r;
+  }
+
+  /* end point of a shape being dragged: snap to objects, then straighten lines and square up near-squares */
+  function smartShapeEnd(d, w, shift) {
+    const kind = state.shape.kind;
+    const p = snapPoint(w);
+    d.bid = p.id;
+    if (p.id) return p;
+    const dx = p.x - d.a.x, dy = p.y - d.a.y;
+    if (LINE_KINDS.includes(kind)) {
+      const len = Math.hypot(dx, dy), ang = Math.atan2(dy, dx), q = Math.PI / 4;
+      const near = Math.round(ang / q) * q;
+      if (len && (shift || Math.abs(ang - near) < 0.05)) {            // within ~3°: lock to 0°/45°/90° (always with Shift)
+        guides = [];
+        return { x: d.a.x + Math.cos(near) * len, y: d.a.y + Math.sin(near) * len };
+      }
+    } else if ((kind === 'rect' || kind === 'ellipse') && (shift || Math.abs(Math.abs(dx) - Math.abs(dy)) < 0.06 * Math.max(Math.abs(dx), Math.abs(dy)))) {
+      const m = Math.max(Math.abs(dx), Math.abs(dy));                  // nearly square → exactly square
+      return { x: d.a.x + (dx < 0 ? -m : m), y: d.a.y + (dy < 0 ? -m : m) };
+    }
+    return p;
+  }
+
+  /* moving a selection: line its edges / centre up with the other objects */
+  function selRawBox() {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const o of sel) { const b = bboxOf(o); x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); }
+    return { x0, y0, x1, y1 };
+  }
+  function snapMove(bb, dx, dy) {
+    const thr = SNAP_PX / board().s, skip = new Set(sel);
+    guides = [];
+    const xs = [bb.x0, (bb.x0 + bb.x1) / 2, bb.x1].map(v => v + dx), ys = [bb.y0, (bb.y0 + bb.y1) / 2, bb.y1].map(v => v + dy);
+    let bx = thr, by = thr, gx = null, gy = null;
+    for (const o of board().objects) {
+      if (skip.has(o) || o.erase || o.hidden) continue;
+      const ob = bboxOf(o);
+      for (const t of [ob.x0, (ob.x0 + ob.x1) / 2, ob.x1]) for (const v of xs) if (Math.abs(t - v) < bx) { bx = Math.abs(t - v); gx = t - v; guides[0] = { x: t }; }
+      for (const t of [ob.y0, (ob.y0 + ob.y1) / 2, ob.y1]) for (const v of ys) if (Math.abs(t - v) < by) { by = Math.abs(t - v); gy = t - v; guides[1] = { y: t }; }
+    }
+    guides = guides.filter(Boolean);
+    return { dx: gx === null ? dx : dx + gx, dy: gy === null ? dy : dy + gy };
+  }
+
+  /* ----- click-to-select: the object under the pointer ----- */
+  function distToSeg(p, a, b) {
+    const vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
+    const t = l2 ? UI.clamp(((p.x - a.x) * vx + (p.y - a.y) * vy) / l2, 0, 1) : 0;
+    return Math.hypot(p.x - (a.x + vx * t), p.y - (a.y + vy * t));
+  }
+  function hitTest(w) {
+    const objs = board().objects, tol = 8 / board().s;
+    for (let i = objs.length - 1; i >= 0; i--) {
+      const o = objs[i];
+      if (o.erase || o.hidden) continue;
+      if (o.type === 'stroke') {
+        for (let k = 1; k < o.pts.length; k++) if (distToSeg(w, o.pts[k - 1], o.pts[k]) < o.size / 2 + tol) return o;
+        if (o.pts.length === 1 && dist(w, o.pts[0]) < o.size / 2 + tol) return o;
+      } else if (isConnector(o) || o.type === 'seg') {
+        if (distToSeg(w, o.a, o.b) < (o.size || 3) / 2 + tol) return o;
+      } else {
+        const bb = bboxOf(o);
+        if (w.x >= bb.x0 - tol && w.x <= bb.x1 + tol && w.y >= bb.y0 - tol && w.y <= bb.y1 + tol) return o;
+      }
+    }
+    return null;
+  }
+
+  /* ----- shape recognition for the pen: hold still at the end of a stroke ----- */
+  /* Ramer–Douglas–Peucker: keeps only the corner points of a path */
+  function simplify(pts, eps) {
+    if (pts.length < 3) return pts;
+    let mx = 0, mi = 0;
+    for (let i = 1; i < pts.length - 1; i++) { const d = distToSeg(pts[i], pts[0], pts[pts.length - 1]); if (d > mx) { mx = d; mi = i; } }
+    if (mx <= eps) return [pts[0], pts[pts.length - 1]];
+    return simplify(pts.slice(0, mi + 1), eps).slice(0, -1).concat(simplify(pts.slice(mi), eps));
+  }
+  /* returns a clean shape object for a hand-drawn stroke, or null when it isn't clearly a line, circle, rectangle or triangle */
+  function recognizeStroke(pts) {
+    if (pts.length < 6) return null;
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+    const first = pts[0], last = pts[pts.length - 1], gap = dist(first, last);
+    const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const w = x1 - x0, h = y1 - y0, diag = Math.hypot(w, h);
+    if (diag * board().s < 24) return null;                                    // a dot or scribble, leave it alone
+    const base = { type: 'shape', color: state.pen.color, size: state.pen.size, dash: 'solid' };
+
+    if (gap > 0.2 * len) {                                                       // an open stroke: a straight line?
+      const dev = Math.max(...pts.map(p => distToSeg(p, first, last)));
+      if (len < 1.15 * gap && dev < 0.07 * gap) {
+        let b = last;
+        const dx = last.x - first.x, dy = last.y - first.y, ang = Math.atan2(dy, dx), q = Math.PI / 4, near = Math.round(ang / q) * q;
+        if (Math.abs(ang - near) < 0.09) b = { x: first.x + Math.cos(near) * gap, y: first.y + Math.sin(near) * gap };   // within ~5°: 0°/45°/90°
+        return { ...base, kind: 'line', a: first, b };
+      }
+      return null;
+    }
+    // a closed stroke: circle / ellipse first, then polygons
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = w / 2 || 1, ry = h / 2 || 1;
+    const rho = pts.map(p => Math.hypot((p.x - cx) / rx, (p.y - cy) / ry));
+    const mean = rho.reduce((a, v) => a + v, 0) / rho.length;
+    const sd = Math.sqrt(rho.reduce((a, v) => a + (v - mean) ** 2, 0) / rho.length);
+    if (mean > 0.88 && mean < 1.12 && sd < 0.08) {
+      if (Math.abs(w - h) < 0.15 * Math.max(w, h)) { const m = (w + h) / 2; return { ...base, kind: 'circle', a: { x: cx - m / 2, y: cy - m / 2 }, b: { x: cx + m / 2, y: cy + m / 2 } }; }
+      return { ...base, kind: 'ellipse', a: { x: x0, y: y0 }, b: { x: x1, y: y1 } };
+    }
+    const poly = simplify(pts.concat([first]), 0.07 * diag);
+    const n = poly.length - 1;                                                  // corners (the last point repeats the first)
+    if (n === 4) {
+      const flat = poly.slice(0, 4).every((p, i) => { const q = poly[i + 1], a = Math.abs(Math.atan2(q.y - p.y, q.x - p.x)) % (Math.PI / 2); return Math.min(a, Math.PI / 2 - a) < 0.28; });
+      if (flat) {
+        const sq = Math.abs(w - h) < 0.1 * Math.max(w, h), m = Math.max(w, h);
+        return sq ? { ...base, kind: 'square', a: { x: cx - m / 2, y: cy - m / 2 }, b: { x: cx + m / 2, y: cy + m / 2 } } : { ...base, kind: 'rect', a: { x: x0, y: y0 }, b: { x: x1, y: y1 } };
+      }
+    } else if (n === 3) {
+      const apex = poly.slice(0, 3).reduce((a, p) => (p.y < a.y ? p : a));
+      const baseOk = poly.slice(0, 3).filter(p => p !== apex).every(p => p.y > y1 - 0.2 * h);
+      if (baseOk && Math.abs(apex.x - cx) < 0.2 * w) return { ...base, kind: 'triangle', a: { x: x0, y: y0 }, b: { x: x1, y: y1 } };
+    }
+    return null;
+  }
+  /* called when the pen has rested for a moment: if the stroke is a recognisable shape, show the clean version */
+  function recogniseHold() {
+    if (!drag || drag.type !== 'stroke' || drag.obj.erase || drag.snapped) return;
+    const shape = recognizeStroke(drag.obj.pts);
+    if (!shape) return;
+    drag.snapped = shape;
+    requestRender();                                                             // redraw without the rough stroke …
+    requestOverlay();                                                            // … and show the clean shape instead
+    toast('Shape recognised — release to keep it');
+  }
+  const armHold = () => { clearTimeout(holdTimer); holdTimer = setTimeout(recogniseHold, 550); };
+
+  /* a short message at the bottom (reuses the hint bar, then goes back to the tool hint) */
+  let toastTimer = 0;
+  function toast(text) {
+    showHint(text);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { const gt = Geo.byId[state.geo.tool]; if (state.tool === 'tools' && gt) showHint(gt.name + ': ' + gt.hint); else hideHint(); }, 1600);
+  }
+
+  /* connectors that are attached to a moved object follow it (their end is shifted by the same amount) */
+  function followLinks(o, ids, dx, dy) {
+    if (!isConnector(o) || !((o.la && ids.has(o.la)) || (o.lb && ids.has(o.lb)))) return o;
+    const n = JSON.parse(JSON.stringify(o));
+    if (n.la && ids.has(n.la)) { n.a.x += dx; n.a.y += dy; }
+    if (n.lb && ids.has(n.lb)) { n.b.x += dx; n.b.y += dy; }
+    return n;
   }
 
   /* ---------------------------------------------------------
@@ -1399,6 +1637,12 @@
       togglePopover(t, btn);                                          // clicking the active tool again: dialog
     });
 
+    // tooltips that show the one-key shortcuts
+    toolBar.querySelectorAll('.tool-btn').forEach(btn => {
+      const t = btn.dataset.tool, key = Object.keys(TOOL_KEYS).find(k => TOOL_KEYS[k] === t);
+      if (key) btn.title = btn.textContent.trim() + ' (' + key.toUpperCase() + ')';
+    });
+
     // board bar
     undoBtn.onclick = undo; redoBtn.onclick = redo;
     prevBtn.onclick = () => switchBoard(cur - 1); nextBtn.onclick = () => switchBoard(cur + 1);
@@ -1417,7 +1661,17 @@
       else if (mod && k === '0') { e.preventDefault(); zoomAt(1, { x: W / 2, y: H / 2 }); }
       else if ((k === 'delete' || k === 'backspace') && sel.length) { e.preventDefault(); deleteSelection(); }
       else if (k === 'enter' && state.tool === 'tools' && geoCtl.canFinish()) finishGeo();
+      else if (mod && k === 'a') { e.preventDefault(); setTool('select'); sel = board().objects.filter(o => !o.erase && !o.hidden); requestRender(); }
+      else if (mod && k === 'd') { e.preventDefault(); duplicateSelection(); }
+      else if (!mod && sel.length && k.startsWith('arrow')) {                 // arrow keys nudge the selection (Shift = bigger steps)
+        e.preventDefault();
+        const st = (e.shiftKey ? 10 : 1) / board().s, dx = k === 'arrowleft' ? -st : k === 'arrowright' ? st : 0, dy = k === 'arrowup' ? -st : k === 'arrowdown' ? st : 0;
+        const ids = new Set(sel.filter(o => o.id).map(o => o.id)), moving = new Set(sel), map = new Map();
+        commit(board().objects.map(o => { if (!moving.has(o)) return followLinks(o, ids, dx, dy); const n = translateObj(o, dx, dy); map.set(o, n); return n; }));
+        sel = [...map.values()]; requestRender();
+      }
       else if (k === 'escape') { resetGeo(); clearSel(); closePopover(); requestRender(); }
+      else if (!mod && !e.altKey && TOOL_KEYS[k]) { closePopover(); setTool(TOOL_KEYS[k]); toast(TOOL_NAMES[TOOL_KEYS[k]] + ' tool'); }
     });
 
     window.addEventListener('resize', resize);
