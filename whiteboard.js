@@ -33,7 +33,7 @@
   const ov = ovCanvas.getContext('2d');
   const mctx = document.createElement('canvas').getContext('2d');   // scratch context for measuring text
   const instLayer = $('#instruments'), textLayer = $('#textLayer');
-  const popover = $('#popover'), popBody = $('#popover .pop-body'), popScroll = $('#popover .pop-scroll'), popBg = $('#popover .pop-bg'), popPath = $('#popover .pop-bg path'), selBar = $('#selBar'), hintEl = $('#hint'), zoomBadge = $('#zoomBadge');
+  const popover = $('#popover'), popBody = $('#popover .pop-body'), popScroll = $('#popover .pop-scroll'), popBg = $('#popover .pop-bg'), popPath = $('#popover .pop-bg path'), selBar = $('#selBar'), hintEl = $('#hint'), welcomeEl = $('#welcome'), zoomBadge = $('#zoomBadge');
   const toolBar = $('#toolBar'), boardBar = $('#boardBar'), boardLabel = $('#boardLabel');
   const undoBtn = $('#undoBtn'), redoBtn = $('#redoBtn'), prevBtn = $('#prevBoard'), nextBtn = $('#nextBoard');
 
@@ -561,6 +561,7 @@
     nextBtn.disabled = cur === boards.length - 1;
     undoBtn.disabled = !b.undo.length;
     redoBtn.disabled = !b.redo.length;
+    welcomeEl.classList.toggle('show', !b.objects.length);              // the welcome card is only for an empty board
   }
   function switchBoard(i) {
     if (i < 0 || i >= boards.length) return;
@@ -666,6 +667,7 @@
     if (pointers.size > 2 || ignoreUntilUp) return;
     hover = s;
     const w = toWorld(s), b = board();
+    if (state.tool !== 'move') welcomeEl.classList.remove('show');
 
     switch (state.tool) {
       case 'pen': startStroke(w); break;

@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Anta&family=Anton&family=Bebas+Neue&family=Caveat&family=Dancing+Script&family=Figtree:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Lato&family=Lobster&family=Manufacturing+Consent&family=Merriweather&family=Montserrat&family=Oswald&family=Pacifico&family=Parkinsans&family=Playfair+Display&family=Poppins&family=Quicksand:wght@400;500;600;700&family=Raleway&family=Roboto&family=Roboto+Mono&family=Space+Grotesk&display=swap" rel="stylesheet">
 
   <link rel="preload" href="image 92.png" as="image">
-  <link rel="stylesheet" href="style.css?v=20261128a">
+  <link rel="stylesheet" href="style.css?v=20261128b">
 </head>
 <body>
 
@@ -79,6 +79,13 @@
 
     <div id="zoomBadge" aria-live="polite">100%</div>
     <div id="hint"></div>
+
+    <!-- shown on an empty board until the first stroke -->
+    <div id="welcome" class="show" aria-hidden="true">
+      <h2>A fresh board</h2>
+      <p>Draw, write, or build geometry — your canvas is infinite.</p>
+      <div class="keys"><kbd><b>P</b>Pen</kbd><kbd><b>S</b>Geometry</kbd><kbd><b>T</b>Text</kbd><kbd><b>V</b>Select</kbd><kbd><b>H</b>Move</kbd></div>
+    </div>
 
     <!-- floating actions for the current selection -->
     <div id="selBar">
@@ -171,14 +178,14 @@
 
   <!-- Scripts download in parallel and run in this order (order matters). All files sit next to index.html. -->
   <script defer src="icons-design.js?v=20261118e"></script>
-  <script defer src="icons-graph.js?v=20261128a"></script>
-  <script defer src="icons.js?v=20261128a"></script>
+  <script defer src="icons-graph.js?v=20261128b"></script>
+  <script defer src="icons.js?v=20261128b"></script>
   <script defer src="ui.js?v=20261118e"></script>
-  <script defer src="geometry.js?v=20261128a"></script>
-  <script defer src="whiteboard.js?v=20261128a"></script>
-  <script defer src="math.js?v=20261128a"></script>
-  <script defer src="keypad.js?v=20261128a"></script>
-  <script defer src="graph.js?v=20261128a"></script>
-  <script defer src="app.js?v=20261128a"></script>
+  <script defer src="geometry.js?v=20261128b"></script>
+  <script defer src="whiteboard.js?v=20261128b"></script>
+  <script defer src="math.js?v=20261128b"></script>
+  <script defer src="keypad.js?v=20261128b"></script>
+  <script defer src="graph.js?v=20261128b"></script>
+  <script defer src="app.js?v=20261128b"></script>
 </body>
 </html>
