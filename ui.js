@@ -75,67 +75,49 @@
   /* 0 (dark) … 1 (light) */
   function luminance(hex) { const [r, g, b] = hexToRgb(hex); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; }
 
-  /* ---------- figma-like colour picker: saturation/brightness square, hue slider, hex box ---------- */
+  /* ---------- custom colour picker (design "image 96"): ONE square field.
+     Left → right = hue (red … red); top → bottom = brightness (full colour in the top 30 %, fading to black below).
+     A ring handle shows the picked colour; a small hex box sits underneath. ---------- */
   function colorPicker(initial, onChange) {
-    let [hue, sat, val] = rgbToHsv(...hexToRgb(normHex(initial) || '#000000'));
+    let hue = 0, x = 0, y = 0;
+    const fromHex = hex => {
+      const [hh, ss, vv] = rgbToHsv(...hexToRgb(hex));
+      hue = hh; x = hh / 360;
+      y = vv >= 0.999 ? 0.3 : 0.3 + (1 - vv) * 0.7;               // inverse of the brightness mapping below
+    };
+    fromHex(normHex(initial) || '#000455');
 
-    const sv = h('div', { class: 'cp-sv' });
+    const field = h('div', { class: 'cp-field' });
     const handle = h('div', { class: 'cp-handle' });
-    sv.append(handle);
-    const hueIn = h('input', { type: 'range', class: 'cp-hue', min: 0, max: 360, value: hue });
-    const swatch = h('div', { class: 'cp-swatch' });
+    field.append(handle);
     const hexIn = h('input', { type: 'text', maxlength: 7, spellcheck: 'false', 'aria-label': 'Hex colour' });
-    const row = h('div', { class: 'cp-row' }, swatch, h('div', { class: 'cp-hexwrap' }, hexIn));
+    const el = h('div', { class: 'cp' }, field, h('div', { class: 'cp-row' }, h('div', { class: 'cp-hexwrap' }, hexIn)));
 
-    const current = () => rgbToHex(...hsvToRgb(hue, sat, val));
-
-    // redraws the picker; skipHex stops us overwriting what the user is typing
+    const current = () => {
+      const v = y <= 0.3 ? 1 : 1 - (y - 0.3) / 0.7;
+      return rgbToHex(...hsvToRgb(x * 360, 1, v));
+    };
     function paint(skipHex) {
-      sv.style.background = `linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,hsl(${hue},100%,50%))`;
-      handle.style.left = sat * 100 + '%';
-      handle.style.top = (1 - val) * 100 + '%';
+      handle.style.left = x * 100 + '%'; handle.style.top = y * 100 + '%';
       const c = current();
-      swatch.style.background = c;
       handle.style.background = c;
-      hueIn.style.setProperty('--hue', 'hsl(' + hue + ',100%,50%)');   // colour shown inside the slider thumb
       if (!skipHex) hexIn.value = c;
     }
-    function emit(skipHex) { paint(skipHex); onChange(current()); }
-
-    function svMove(e) {
-      const r = sv.getBoundingClientRect();
-      sat = clamp((e.clientX - r.left) / r.width, 0, 1);
-      val = 1 - clamp((e.clientY - r.top) / r.height, 0, 1);
-      emit();
+    function move(e) {
+      const r = field.getBoundingClientRect();
+      x = clamp((e.clientX - r.left) / r.width, 0, 1);
+      y = clamp((e.clientY - r.top) / r.height, 0, 1);
+      paint(); onChange(current());
     }
-    sv.addEventListener('pointerdown', e => { sv.setPointerCapture(e.pointerId); svMove(e); sv.onpointermove = svMove; });
-    sv.addEventListener('pointerup', () => { sv.onpointermove = null; });
-    hueIn.addEventListener('input', () => { hue = +hueIn.value; emit(); });
+    field.addEventListener('pointerdown', e => { field.setPointerCapture(e.pointerId); move(e); field.onpointermove = move; });
+    field.addEventListener('pointerup', () => { field.onpointermove = null; });
     hexIn.addEventListener('input', () => {
       const n = normHex(hexIn.value);
-      if (n) { [hue, sat, val] = rgbToHsv(...hexToRgb(n)); hueIn.value = hue; emit(true); }
+      if (n) { fromHex(n); paint(true); onChange(n); }
     });
     hexIn.addEventListener('blur', () => { hexIn.value = current(); });
-
-    // optional eyedropper (Chrome / Edge)
-    if ('EyeDropper' in window) {
-      row.append(h('button', { class: 'cp-eye', type: 'button', title: 'Pick from screen', html: ICONS.eyedrop, onclick: () => {
-        new window.EyeDropper().open().then(r => api.set(r.sRGBHex)).catch(() => {});
-      } }));
-    }
-
-    const el = h('div', { class: 'cp' }, sv, hueIn, row);
     paint();
-    const api = {
-      el,
-      // lets the swatches update the picker from outside
-      set(hex, silent) {
-        const n = normHex(hex); if (!n) return;
-        [hue, sat, val] = rgbToHsv(...hexToRgb(n)); hueIn.value = hue;
-        if (silent) paint(); else emit();
-      }
-    };
-    return api;
+    return { el, set(hex) { const n = normHex(hex); if (n) { fromHex(n); paint(); } } };
   }
 
   /* ---------- dialog helpers ---------- */
@@ -183,40 +165,25 @@
     });
   }
 
-  /* Row of preset colours, then (once the user has picked one) their custom colour, then the rainbow
-     "+" button that opens the colour picker. The custom colour is remembered for every dialog. */
-  let lastCustom = null;
+  /* Row of preset colours (20px circles) ending in the rainbow button, which opens the custom colour picker. */
   function swatches({ colors, value, onPick }) {
-    let cur = value;
-    let picker = null;
+    let cur = value, picker = null;
     const holder = h('div');
     const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
-    const isPreset = c => colors.some(p => same(p, c));
-    if (!lastCustom && value && !isPreset(value)) lastCustom = value;     // a custom colour is already in use
-
     const btns = colors.map(c => h('button', { class: 'sw' + (luminance(c) > 0.8 ? ' light' : ''), type: 'button', title: c, style: { background: c }, onclick: () => {
-      cur = c; mark(); onPick(c); if (picker) picker.set(c, true);
+      cur = c; mark(); onPick(c); if (picker) picker.set(c);
     } }));
-    // slot for the user's custom colour (sits immediately left of the rainbow button)
-    const slot = h('button', { class: 'sw sw-slot', type: 'button', title: 'Your custom colour', onclick: () => {
-      if (!lastCustom) { rainbow.click(); return; }          // still empty: open the picker instead
-      cur = lastCustom; mark(); onPick(cur); if (picker) picker.set(cur, true);
-    } });
-    const rainbow = h('button', { class: 'sw sw-custom', type: 'button', title: 'Custom colour', html: ICONS.plus, onclick: () => {
+    const rainbow = h('button', { class: 'sw sw-custom', type: 'button', title: 'Custom colour', onclick: () => {
       if (picker) { picker.el.remove(); picker = null; mark(); return; }
-      picker = colorPicker(cur, hex => { cur = hex; if (!isPreset(hex)) lastCustom = hex; mark(); onPick(hex); });
+      picker = colorPicker(cur || '#000455', hex => { cur = hex; mark(); onPick(hex); });
       holder.append(picker.el); mark();
     } });
-
     function mark() {
       btns.forEach((b, i) => b.classList.toggle('active', same(colors[i], cur)));
-      slot.classList.toggle('empty', !lastCustom);          // an empty slot is drawn as a dashed ring
-      slot.style.background = lastCustom || '';
-      slot.classList.toggle('active', !!lastCustom && same(lastCustom, cur));
       rainbow.classList.toggle('active', !!picker);
     }
     mark();
-    return h('div', {}, h('div', { class: 'swatches' }, ...btns, slot, rainbow), holder);
+    return h('div', {}, h('div', { class: 'swatches' }, ...btns, rainbow), holder);
   }
 
   /* grid of icon buttons (shapes, patterns, geometry tools …); labels:true shows the name under each icon */

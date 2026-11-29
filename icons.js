@@ -166,5 +166,5 @@
   };
 
   // the traced design icons (icons-design.js) win over the hand-drawn ones of the same name
-  window.ICONS = Object.assign({}, HAND, window.ICONS_D || {}, window.ICONS_G || {});
+  window.ICONS = Object.assign({}, HAND, window.ICONS_D || {}, window.ICONS_G || {}, window.ICONS_N || {});
 })();

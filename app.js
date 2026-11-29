@@ -30,6 +30,7 @@
     $$('[data-workspace]').forEach(b => b.classList.toggle('active', b === btn));
     if (name === 'whiteboard') window.Whiteboard.resize();
     if (name === 'graph') window.Graph.show();                 // the graph starts the first time it is opened
+    if (name === 'resistor') window.Resistor.show();
     closeSidebar();
   }));
 

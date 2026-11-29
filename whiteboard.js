@@ -33,14 +33,17 @@
   const ov = ovCanvas.getContext('2d');
   const mctx = document.createElement('canvas').getContext('2d');   // scratch context for measuring text
   const instLayer = $('#instruments'), textLayer = $('#textLayer');
-  const popover = $('#popover'), popBody = $('#popover .pop-body'), popScroll = $('#popover .pop-scroll'), popBg = $('#popover .pop-bg'), popPath = $('#popover .pop-bg path'), selBar = $('#selBar'), hintEl = $('#hint'), welcomeEl = $('#welcome'), zoomBadge = $('#zoomBadge');
-  const toolBar = $('#toolBar'), boardBar = $('#boardBar'), boardLabel = $('#boardLabel');
+  const popover = $('#popover'), popBody = $('#popover .pop-body'), popScroll = $('#popover .pop-scroll'), popBg = $('#popover .pop-bg'), popPath = $('#popover .pop-bg path'), selBar = $('#selBar'), hintEl = $('#hint'), zoomBadge = $('#zoomBadge');
+  const toolBar = $('#toolBar'), boardLabel = $('#boardLabel');
   const undoBtn = $('#undoBtn'), redoBtn = $('#redoBtn'), prevBtn = $('#prevBoard'), nextBtn = $('#nextBoard');
 
   /* ---------------------------------------------------------
      2. Options offered in the dialogs
      --------------------------------------------------------- */
   const COLORS = ['#000000', '#000455', '#E53935', '#FB8C00', '#FDD835', '#43A047', '#1E88E5', '#8E24AA'];   // 8 presets + custom slot + rainbow = two full rows of 5
+  /* palettes from the design (last circle of every row is the rainbow "custom colour" button, added by UI.swatches) */
+  const PEN_COLORS = ['#000000', '#000455', '#FF0000', '#FFAE00', '#FBFF02', '#1D9F00', '#868686', '#FFFFFF', '#ABFF00'];
+  const TEXT_COLORS = ['#000000', '#000455', '#FF0000', '#FFAE00', '#FBFF02', '#1D9F00', '#FF00C8', '#FFFFFF'];
   const BACKDROP_COLORS = ['#FFFFFF', '#FFF8E1', '#F1F3F4', '#E3F2FD', '#E8F5E9', '#FCE4EC', '#0B0F2F', '#111111'];
   const FONTS = ['Times New Roman', 'Quicksand', 'Anta', 'Anton', 'Inter', 'Parkinsans', 'Roboto', 'Poppins', 'Montserrat', 'Raleway', 'Lato',
     'Oswald', 'Bebas Neue', 'Space Grotesk', 'Playfair Display', 'Merriweather', 'Lobster', 'Pacifico', 'Caveat', 'Dancing Script', 'Roboto Mono'];
@@ -48,12 +51,16 @@
     { id: 'none', name: 'Plain', icon: 'p_none' }, { id: 'grid', name: 'Grid', icon: 'p_grid' }, { id: 'dots', name: 'Dotted', icon: 'p_dots' },
     { id: 'lines', name: 'Ruled lines', icon: 'p_lines' }, { id: 'columns', name: 'Columns', icon: 'p_columns' }, { id: 'iso', name: 'Isometric', icon: 'p_iso' }
   ];
+  /* the 16 cells of the Geometry → Shapes grid, in the design's order (dashed variants set the line style) */
   const SHAPES = [
-    ['line', 'Line'], ['arrow', 'Arrow'], ['darrow', 'Double arrow'], ['rect', 'Rectangle'], ['square', 'Square'], ['circle', 'Circle'],
-    ['ellipse', 'Ellipse'], ['triangle', 'Isosceles triangle'], ['rtriangle', 'Right triangle'], ['trapezium', 'Trapezium'],
-    ['isotrap', 'Isosceles trapezium'], ['parallelogram', 'Parallelogram'], ['rhombus', 'Rhombus'], ['pentagon', 'Pentagon'],
-    ['hexagon', 'Hexagon'], ['star', 'Star'], ['cross', 'Cross']
-  ].map(([id, name]) => ({ id, name, icon: 'shape_' + id }));
+    ['sh_line', 'line', 'solid', 'Line'], ['sh_dline', 'line', 'dashed', 'Dashed line'], ['sh_square', 'square', 'solid', 'Square'],
+    ['sh_rect', 'rect', 'solid', 'Rectangle'], ['sh_circle', 'circle', 'solid', 'Circle'], ['sh_triangle', 'triangle', 'solid', 'Triangle'],
+    ['sh_pentagon', 'pentagon', 'solid', 'Pentagon'],
+    ['sh_arrow', 'arrow', 'solid', 'Arrow'], ['sh_darrow', 'arrow', 'dashed', 'Dashed arrow'], ['sh_parallelogram', 'trapezium', 'solid', 'Right trapezium'],
+    ['sh_trapezium', 'isotrap', 'solid', 'Trapezium'], ['sh_ellipse', 'ellipse', 'solid', 'Ellipse'], ['sh_rtriangle', 'rtriangle', 'solid', 'Right triangle'],
+    ['sh_hexagon', 'hexagon', 'solid', 'Hexagon'],
+    ['sh_parallelogram2', 'parallelogram', 'solid', 'Parallelogram'], ['sh_rhombus', 'rhombus', 'solid', 'Rhombus']
+  ].map(([icon, id, dash, name]) => ({ key: icon, icon, id, dash, name }));
   const LINE_STYLES = [
     { id: 'solid', name: 'Normal line', icon: 'ls_solid' }, { id: 'dashed', name: 'Dashed line', icon: 'ls_dashed' }, { id: 'dotted', name: 'Dotted line', icon: 'ls_dotted' }
   ];
@@ -72,7 +79,7 @@
     eraser: { size: 24, mode: 'normal' },          // mode: normal | select
     select: { mode: 'free' },
     shape: { kind: 'line', size: 3, color: '#000455', dash: 'solid' },
-    text: { font: 'Quicksand', size: 28, color: '#000455' },
+    text: { font: 'Quicksand', size: 28, color: '#000455', bold: false, italic: false, underline: false, strike: false, shadow: false, align: 'left' },
     geo: { tool: null, tab: 'shapes' }       // tab: shapes | tools | instruments (the Geometry dialog)
   };
 
@@ -194,10 +201,37 @@
     document.fonts.load(`${size || 16}px "${name}"`).then(() => requestRender()).catch(() => {});
   }
 
+  /* canvas font string of a text object (bold / italic included) */
+  const textFont = o => `${o.italic ? 'italic ' : ''}${o.bold ? '700 ' : ''}${o.size}px ${fontCss(o.font)}`;
   function measureText(o) {
-    mctx.font = `${o.size}px ${fontCss(o.font)}`;
+    mctx.font = textFont(o);
     const lines = o.text.split('\n');
     return { w: Math.max(...lines.map(l => mctx.measureText(l).width)), h: lines.length * o.size * 1.25, lines };
+  }
+  /* draws a text object: alignment, underline, strike-through, soft shadow */
+  function drawText(c, o) {
+    ensureFont(o.font, o.size);
+    c.font = textFont(o);
+    c.textBaseline = 'middle'; c.textAlign = 'left';
+    const m = measureText(o), lh = o.size * 1.25, al = o.align || 'left';
+    c.save();
+    if (o.shadow) { c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = o.size * 0.12; c.shadowOffsetX = o.size * 0.06; c.shadowOffsetY = o.size * 0.08; }
+    m.lines.forEach((line, i) => {
+      const lw = c.measureText(line).width, y = o.y + lh / 2 + i * lh;
+      let x = o.x, spaceExtra = 0;
+      if (al === 'center') x = o.x + (m.w - lw) / 2;
+      else if (al === 'right') x = o.x + m.w - lw;
+      else if (al === 'justify' && i < m.lines.length - 1) spaceExtra = (m.w - lw) / Math.max(1, line.split(' ').length - 1);
+      if (spaceExtra > 0) {                                           // justify: stretch the gaps between words
+        let px = x; line.split(' ').forEach((wd, k, arr) => { c.fillText(wd, px, y); px += c.measureText(wd + ' ').width + spaceExtra; });
+      } else c.fillText(line, x, y);
+      const ww = spaceExtra > 0 ? m.w : lw;
+      c.shadowColor = 'transparent';
+      if (o.underline) c.fillRect(x, y + o.size * 0.42, ww, Math.max(1, o.size / 16));
+      if (o.strike) c.fillRect(x, y - o.size * 0.04, ww, Math.max(1, o.size / 16));
+      if (o.shadow) { c.shadowColor = 'rgba(0,0,0,.35)'; }
+    });
+    c.restore();
   }
 
   /* dash pattern for the three line styles */
@@ -252,14 +286,7 @@
         break;
       }
       case 'shape': drawShape(c, o); break;
-      case 'text': {
-        ensureFont(o.font, o.size);
-        c.font = `${o.size}px ${fontCss(o.font)}`;
-        c.textBaseline = 'middle'; c.textAlign = 'left';
-        const lh = o.size * 1.25;
-        o.text.split('\n').forEach((line, i) => c.fillText(line, o.x, o.y + lh / 2 + i * lh));
-        break;
-      }
+      case 'text': drawText(c, o); break;
       case 'dot': {
         // points and their labels keep the same size ON SCREEN at every zoom level, so they stay readable when zoomed out
         const k = 1 / viewScale();
@@ -556,12 +583,11 @@
   }
   function updateBoardUI() {
     const b = board();
-    boardLabel.textContent = `Board ${cur + 1} of ${boards.length}`;
+    boardLabel.textContent = `${cur + 1}/${boards.length}`;
     prevBtn.disabled = cur === 0;
     nextBtn.disabled = cur === boards.length - 1;
     undoBtn.disabled = !b.undo.length;
     redoBtn.disabled = !b.redo.length;
-    welcomeEl.classList.toggle('show', !b.objects.length);              // the welcome card is only for an empty board
   }
   function switchBoard(i) {
     if (i < 0 || i >= boards.length) return;
@@ -667,7 +693,6 @@
     if (pointers.size > 2 || ignoreUntilUp) return;
     hover = s;
     const w = toWorld(s), b = board();
-    if (state.tool !== 'move') welcomeEl.classList.remove('show');
 
     switch (state.tool) {
       case 'pen': startStroke(w); break;
@@ -1041,9 +1066,9 @@
     const t = state.text, b = board();
     ensureFont(t.font, t.size);
     const ta = h('textarea', { class: 'text-editor', rows: 1, spellcheck: 'false', 'aria-label': 'Text' });
-    Object.assign(ta.style, { left: s.x + 'px', top: s.y + 'px', font: `${t.size * b.s}px ${fontCss(t.font)}`, color: t.color, lineHeight: '1.25' });
+    Object.assign(ta.style, { left: s.x + 'px', top: s.y + 'px', font: `${t.italic ? 'italic ' : ''}${t.bold ? '700 ' : ''}${t.size * b.s}px ${fontCss(t.font)}`, color: t.color, lineHeight: '1.25', textAlign: t.align === 'justify' ? 'left' : t.align, textDecoration: [t.underline ? 'underline' : '', t.strike ? 'line-through' : ''].join(' ').trim() || 'none', textShadow: t.shadow ? '1px 1.5px 2px rgba(0,0,0,.35)' : 'none' });
     const fit = () => {                                        // grow with the text
-      const m = measureText({ text: ta.value || ' ', font: t.font, size: t.size * b.s });
+      const m = measureText({ text: ta.value || ' ', font: t.font, size: t.size * b.s, bold: t.bold, italic: t.italic });
       ta.style.width = Math.max(40, m.w + t.size * b.s) + 'px';
       ta.style.height = Math.max(1, m.lines.length) * t.size * b.s * 1.25 + 'px';
     };
@@ -1055,18 +1080,18 @@
     });
     ta.addEventListener('blur', finishText);
     textLayer.append(ta);
-    editor = { ta, w, font: t.font, size: t.size, color: t.color, done: false };
+    editor = { ta, w, style: { ...t }, done: false };
     fit();
     setTimeout(() => ta.focus(), 0);
   }
   function finishText() {
     if (!editor || editor.done) return;
     editor.done = true;
-    const { ta, w, font, size, color } = editor;
+    const { ta, w, style } = editor;
     editor = null;
     const text = ta.value.replace(/\s+$/, '');
     ta.remove();
-    if (text.trim()) commit([...board().objects, { type: 'text', x: w.x, y: w.y, text, font, size, color }]);
+    if (text.trim()) commit([...board().objects, { type: 'text', x: w.x, y: w.y, text, font: style.font, size: style.size, color: style.color, bold: style.bold, italic: style.italic, underline: style.underline, strike: style.strike, shadow: style.shadow, align: style.align }]);
   }
 
   /* ---------------------------------------------------------
@@ -1344,86 +1369,125 @@
      --------------------------------------------------------- */
   const title = UI.title, section = UI.section;
 
+  /* The Tools tab of the Geometry dialog, section by section exactly as in the design (Frame 11).
+     'move' is the pointer tool (no construction). Labels are the design's own wording. */
+  const TOOL_SECTIONS = [
+    ['Basic Tools', [['move', 'Move'], ['point', 'Point'], ['segment', 'Segment'], ['line', 'Line'], ['polygon', 'Polygon'], ['circle', 'Circle with Center']]],
+    ['Construction', [['midpoint', 'Midpoint'], ['perp', 'Perp. Line'], ['perpbis', 'Perp. Bisector'], ['parallel', 'Parallel Line'], ['anglebis', 'Angle Bisector'], ['tangent', 'Tangent']]],
+    ['Measure', [['angle', 'Angle'], ['anglesize', 'Angle with given Size'], ['distance', 'Distance or Length'], ['area', 'Area']]],
+    ['Lines', [['segment', 'Segment'], ['seglen', 'Segment with given Size'], ['line', 'Line'], ['ray', 'Ray'], ['vector', 'Vector']]],
+    ['Circles', [['circle', 'Circle with Center'], ['circler', 'Circle: Center & Radius'], ['compass', 'Compass'], ['semicircle', 'Semicircle'], ['sector', 'Circular Sector']]],
+    ['Polygons', [['polygon', 'Polygon'], ['regpoly', 'Regular Polygon']]],
+    ['Transform', [['translate', 'Translate by Vector'], ['rotate', 'Rotate around point'], ['reflect', 'Reflect about line'], ['reflectpoint', 'Reflect about point'], ['dilate', 'Dilate from point']]],
+    ['Media', [['image', 'Image']]]
+  ];
+
   /* content of the three Geometry tabs */
   function geoTabBody() {
     if (state.geo.tab === 'tools') {
-      const active = Geo.byId[state.geo.tool];
-      return h('div', {},
-        ...Geo.GROUPS.map(gr => h('div', {},
-          h('div', { class: 'geo-group', text: gr }),
-          UI.grid({ items: Geo.TOOLS.filter(t => t.group === gr), value: state.geo.tool, cols: 4, labels: true, onPick: id => setGeoTool(id) }))),
-        active ? h('div', { class: 'hint-line', text: active.name + ' — ' + active.hint }) : h('div', { class: 'hint-line', text: 'Pick a tool, then click on the board.' }));
+      const active = state.tool === 'tools' ? state.geo.tool : undefined;       // null = Move, undefined = nothing chosen
+      return h('div', { class: 'geo-body' },
+        ...TOOL_SECTIONS.map(([name, items]) => h('div', { class: 'geo-sec' },
+          h('div', { class: 'geo-group', text: name }),
+          h('div', { class: 'tool-grid' }, ...items.map(([id, label]) => {
+            const on = id === 'move' ? active === null : active === id;
+            return h('button', { class: 'tool-opt' + (on ? ' active' : ''), type: 'button', title: label, onclick: () => setGeoTool(id === 'move' ? null : id) },
+              h('span', { class: 'tool-ico', html: ICONS['g_' + id] || '' }), h('span', { class: 'tool-name', text: label }));
+          })))));
     }
     if (state.geo.tab === 'instruments') {
       const b = board();
       const items = INSTRUMENTS.map(it => ({ id: it.id, label: it.label, icon: it.icon }));
       const grid = UI.grid({ items, value: null, cols: 3, labels: true, onPick: id => toggleInstrument(id) });
       grid.querySelectorAll('.opt').forEach((btn, i) => btn.classList.toggle('active', b.instruments.some(x => x.type === items[i].id)));
-      return h('div', {}, grid, h('div', { class: 'pop-note', style: { marginTop: '12px' }, text: 'Drag the round handles to move, rotate or remove an instrument. Swing the compass hinge to draw an arc.' }));
+      return h('div', { class: 'geo-body' }, grid, h('div', { class: 'pop-note', style: { marginTop: '12px' }, text: 'Drag the round handles to move, rotate or remove an instrument. Swing the compass hinge to draw an arc.' }));
     }
-    return h('div', {},
-      section('Shape', UI.grid({ items: SHAPES, value: state.shape.kind, cols: 6, onPick: id => { state.shape.kind = id; rerenderPopover(); } })),
-      section('Line style', UI.grid({ items: LINE_STYLES, value: state.shape.dash, cols: 3, onPick: id => { state.shape.dash = id; rerenderPopover(); } })),
-      section('Thickness', UI.slider({ min: 1, max: 20, value: state.shape.size, unit: '', onInput: v => { state.shape.size = v; } })),
-      section('Colour', UI.swatches({ colors: COLORS, value: state.shape.color, onPick: c => { state.shape.color = c; } })));
+    // Shapes tab: colour, then the 7-column shape grid (empty cells are placeholders from the design)
+    const cells = SHAPES.map(sh => h('button', {
+      class: 'shape-opt' + (state.shape.kind === sh.id && state.shape.dash === sh.dash ? ' active' : ''), type: 'button', title: sh.name, html: ICONS[sh.icon] || '',
+      onclick: () => { state.shape.kind = sh.id; state.shape.dash = sh.dash; setTool('shapes'); rerenderPopover(); }
+    }));
+    for (let i = 0; i < 5; i++) cells.push(h('span', { class: 'shape-opt empty', 'aria-hidden': 'true' }));
+    return h('div', { class: 'geo-body' },
+      section('Colour', UI.swatches({ colors: TEXT_COLORS, value: state.shape.color, onPick: c => { state.shape.color = c; } })),
+      section('Shape', h('div', { class: 'shape-grid' }, ...cells)),
+      section('Thickness', UI.slider({ min: 1, max: 20, value: state.shape.size, unit: '', onInput: v => { state.shape.size = v; } })));
   }
 
   const panels = {
     select() {
       const modes = [{ id: 'free', icon: 'lasso', label: 'Free-form' }, { id: 'rect', icon: 'rectsel', label: 'Rectangle' }, { id: 'ellipse', icon: 'ellipsel', label: 'Ellipse' }];
       return h('div', {},
-        section('Selection shape', UI.list({ items: modes, value: state.select.mode, onPick: id => { state.select.mode = id; rerenderPopover(); } })),
-        section('', h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', html: ICONS.rectsel + '<span>Select all</span>', onclick: () => {
-          sel = board().objects.filter(o => !o.erase); closePopover(); requestRender();
-        } }))),
-        h('div', { class: 'pop-note', text: 'Draw around objects to select them, then drag to move. Use the buttons that appear to duplicate or delete.' }));
+        h('div', { class: 'pop-title', text: 'Select' }),
+        UI.list({ items: modes, value: state.select.mode, onPick: id => { state.select.mode = id; rerenderPopover(); } }),
+        h('div', { class: 'pop-note', style: { marginTop: '12px' }, text: 'Draw around objects to select them, then drag to move.' }));
     },
 
-    /* Pen dialog: colour swatches first, then size (no preview, as in the design) */
+    /* Pen dialog: COLOUR (palette + rainbow) and SIZE slider */
     pen() {
       return h('div', {},
-        section('Colour', UI.swatches({ colors: COLORS, value: state.pen.color, onPick: c => { state.pen.color = c; } })),
+        section('Colour', UI.swatches({ colors: PEN_COLORS, value: state.pen.color, onPick: c => { state.pen.color = c; } })),
         section('Size', UI.slider({ min: 1, max: 40, value: state.pen.size, unit: '', onInput: v => { state.pen.size = v; } })));
     },
 
-    /* Eraser dialog: two modes; size only matters for the normal eraser */
+    /* Eraser dialog: title, two outlined mode buttons, size slider between them (only for the normal eraser) */
     eraser() {
-      const modes = [{ id: 'normal', icon: 'eraser', label: 'Eraser' }, { id: 'select', icon: 'lasso', label: 'Select & erase' }];
+      const modeBtn = (id, icon, label) => h('button', {
+        class: 'mode-btn' + (state.eraser.mode === id ? ' active' : ''), type: 'button', html: (ICONS[icon] || '') + `<span>${label}</span>`,
+        onclick: () => { state.eraser.mode = id; setCursor(); rerenderPopover(); }
+      });
       return h('div', {},
-        section('Mode', UI.list({ items: modes, value: state.eraser.mode, onPick: id => { state.eraser.mode = id; setCursor(); rerenderPopover(); } })),
-        state.eraser.mode === 'normal' ? section('Size', UI.slider({ min: 4, max: 100, value: state.eraser.size, unit: '', onInput: v => { state.eraser.size = v; } })) : null);
+        h('div', { class: 'pop-title', text: 'Eraser' }),
+        modeBtn('normal', 'eraser', 'Eraser'),
+        state.eraser.mode === 'normal' ? h('div', { class: 'size-mini' }, h('div', { class: 'pop-label tiny', text: 'Size' }), UI.slider({ min: 4, max: 100, value: state.eraser.size, unit: '', onInput: v => { state.eraser.size = v; } })) : null,
+        modeBtn('select', 'lasso', 'Select & Erase'));
     },
 
-    /* Geometry dialog: three tabs — Shapes (freehand-style shapes), Tools (GeoGebra / Desmos constructions),
-       Instruments (scale, compass, set squares, protractor) */
+    /* Geometry dialog: grey header (title + close) with three tabs, then the tab's content */
     shapes() {
       const tabs = [['shapes', 'Shapes'], ['tools', 'Tools'], ['instruments', 'Instruments']];
-      const bar = h('div', { class: 'geo-tabs' }, ...tabs.map(([id, label]) => h('button', {
-        class: 'geo-tab' + (state.geo.tab === id ? ' active' : ''), type: 'button', text: label,
-        onclick: () => {
-          state.geo.tab = id;
-          if (id === 'shapes' && state.tool === 'tools') setTool('shapes');
-          if (id === 'tools' && state.geo.tool) setTool('tools');
-          rerenderPopover();
-        }
-      })));
-      return h('div', {}, bar, geoTabBody());
+      const head = h('div', { class: 'geo-head' },
+        h('div', { class: 'pop-title', text: 'Geometry' }),
+        h('div', { class: 'geo-tabs' }, ...tabs.map(([id, label]) => h('button', {
+          class: 'geo-tab' + (state.geo.tab === id ? ' active' : ''), type: 'button', text: label,
+          onclick: () => {
+            state.geo.tab = id;
+            if (id === 'shapes' && state.tool === 'tools') setTool('shapes');
+            if (id === 'tools' && state.geo.tool) setTool('tools');
+            rerenderPopover();
+          }
+        }))));
+      return h('div', {}, head, geoTabBody());
     },
 
+    /* Text dialog: font + size, colour, styling (B I U S shadow) and alignment */
     text() {
-      const sample = h('div', { class: 'font-sample', text: 'The quick brown fox' });
-      const upd = () => { sample.style.fontFamily = fontCss(state.text.font); sample.style.fontSize = Math.min(state.text.size, 44) + 'px'; sample.style.color = state.text.color; };
-      upd();
-      const list = h('div', { class: 'font-list' }, ...FONTS.map(f => h('button', {
-        class: 'font-item' + (f === state.text.font ? ' active' : ''), type: 'button', text: f, style: { fontFamily: fontCss(f) },
-        onclick: () => { state.text.font = f; ensureFont(f, 20); rerenderPopover(); }
-      })));
+      const t = state.text;
+      const fontSel = h('select', { class: 'sel', 'aria-label': 'Font' }, ...FONTS.map(f => h('option', { value: f, text: f, selected: f === t.font })));
+      fontSel.addEventListener('change', () => { t.font = fontSel.value; ensureFont(t.font, 20); });
+      const sizeIn = h('input', { class: 'num', type: 'number', min: 8, max: 300, value: t.size, 'aria-label': 'Font size' });
+      sizeIn.addEventListener('input', () => { const v = +sizeIn.value; if (v >= 8 && v <= 300) t.size = v; });
+      const toggle = (key, html, label) => h('button', {
+        class: 'sty-btn' + (t[key] ? ' active' : ''), type: 'button', title: label, 'aria-label': label, html,
+        onclick: e => { t[key] = !t[key]; e.currentTarget.classList.toggle('active', t[key]); }
+      });
+      const alignBtn = (id, label, bars) => h('button', {
+        class: 'sty-btn' + (t.align === id ? ' active' : ''), type: 'button', title: label, 'aria-label': label, 'data-align': id,
+        html: `<svg viewBox="0 0 18 14" width="18" height="14">${bars.map((w, i) => `<rect x="${id === 'center' ? (18 - w) / 2 : id === 'right' ? 18 - w : 0}" y="${i * 4 + 1}" width="${w}" height="2" rx="1" fill="currentColor"/>`).join('')}</svg>`,
+        onclick: e => { t.align = id; popScroll.querySelectorAll('[data-align]').forEach(b => b.classList.toggle('active', b === e.currentTarget)); }
+      });
       return h('div', {},
-        section('Font', list),
-        section('Size', UI.slider({ min: 10, max: 160, value: state.text.size, unit: ' px', onInput: v => { state.text.size = v; upd(); } })),
-        section('Colour', UI.swatches({ colors: COLORS, value: state.text.color, onPick: c => { state.text.color = c; upd(); } })),
-        section('Preview', sample),
-        h('div', { class: 'pop-note', text: 'Click on the board to type. Click away (or Ctrl + Enter) to finish.' }));
+        h('div', { class: 'pop-title', text: 'Text' }),
+        h('div', { class: 'txt-label', text: 'Font' }),
+        h('div', { class: 'font-row' }, fontSel, h('label', { class: 'size-lab' }, 'Size:', sizeIn)),
+        h('div', { class: 'txt-label', text: 'Colour' }),
+        UI.swatches({ colors: TEXT_COLORS, value: t.color, onPick: c => { t.color = c; } }),
+        h('div', { class: 'txt-label', text: 'Styling' }),
+        h('div', { class: 'sty-row' },
+          toggle('bold', '<b>B</b>', 'Bold'), toggle('italic', '<i>I</i>', 'Italic'), toggle('underline', '<u>U</u>', 'Underline'),
+          toggle('strike', '<s>S</s>', 'Strikethrough'), toggle('shadow', '<span class="sh">S</span>', 'Shadow')),
+        h('div', { class: 'txt-label', text: 'Alignment' }),
+        h('div', { class: 'sty-row' }, alignBtn('left', 'Align left', [18, 12, 16]), alignBtn('center', 'Centre', [18, 10, 14]), alignBtn('right', 'Align right', [18, 12, 15]), alignBtn('justify', 'Justify', [18, 18, 18])));
     },
 
     backdrop() {
@@ -1473,12 +1537,15 @@
 
   /* The dialog is a speech bubble: .pop-body (white, inner shadow, scrolls) plus a small tail (.pop-tail)
      pointing at the tool button that opened it. Pen / Eraser / Select use the narrow 200px bubble from the design. */
-  const DIALOG_H = { pen: 150, select: 250, eraser: 250, shapes: 300, text: 300 };   // height of each dialog's scrolling area, in px
+  const DIALOG_H = { pen: 400, select: 400, eraser: 400, shapes: 420, text: 420 };   // height of each dialog's scrolling area, in px
   const NARROW = ['pen', 'eraser', 'select'];
   function fillPopover() {
     popScroll.replaceChildren(panels[pop.kind]());
     popover.classList.toggle('narrow', NARROW.includes(pop.kind));
-    popover.classList.toggle('wide', pop.kind === 'shapes');
+    popover.classList.toggle('wide', pop.kind === 'shapes' || pop.kind === 'text');
+    popover.classList.toggle('pop-geo', pop.kind === 'shapes');
+    popover.classList.toggle('pop-pen', pop.kind === 'pen');
+    popover.classList.toggle('pop-eraser', pop.kind === 'eraser');
     popover.classList.toggle('pop-text', pop.kind === 'text');
   }
   function openPopover(kind, anchor) {
@@ -1501,7 +1568,7 @@
   /* Draws the bubble outline (exactly the design's shape): rounded box of size w x bh (radius 30)
      with a 17px tail whose tip is at x = cx on the bottom edge. */
   function drawBubble(w, bh, cx) {
-    const R = 30, X = v => +(cx + v).toFixed(2), Y = v => +(bh + v).toFixed(2);
+    const R = 16, X = v => +(cx + v).toFixed(2), Y = v => +(bh + v).toFixed(2);
     // bottom corners get smaller when the tail is close to them (e.g. above the first tool)
     const rl = Math.max(4, Math.min(R, cx - 15.306)), rr = Math.max(4, Math.min(R, w - cx - 15.306));
     const kk = r => +(r * 0.4477).toFixed(3);                          // circle-like bezier handle
@@ -1518,7 +1585,7 @@
   function positionPopover() {
     if (!pop.anchor) return;
     const a = pop.anchor.getBoundingClientRect();
-    popScroll.style.height = Math.max(100, Math.min(DIALOG_H[pop.kind] || 150, a.top - 3 - 17 - 40 - 12)) + 'px';   // every dialog has the same height (content scrolls); shrinks only if the screen is too short
+    popScroll.style.maxHeight = Math.max(100, Math.min(DIALOG_H[pop.kind] || 150, a.top - 3 - 17 - 40 - 12)) + 'px';   // every dialog has the same height (content scrolls); shrinks only if the screen is too short
     popover.style.bottom = (H - a.top + 3) + 'px';
     const w = popover.offsetWidth;
     const left = UI.clamp(a.left + a.width / 2 - w / 2, 10, Math.max(10, W - w - 10));
@@ -1549,8 +1616,8 @@
     state.geo.tool = id;
     geoCtl.setTool(id);
     setTool('tools');
-    const t = Geo.byId[id];
-    showHint(t.name + ': ' + t.hint);
+    const t = id && Geo.byId[id];
+    showHint(t ? t.name + ': ' + t.hint : 'Move: drag points and objects to change them.');
     rerenderPopover();
   }
 
@@ -1634,9 +1701,10 @@
       if (t === 'clear') { confirmClear(); return; }
       if (t === 'backdrop') { closePopover(); openBackdropModal(); return; }   // like Clear: a modal, the button is not selected
       const current = state.tool === 'tools' ? 'shapes' : state.tool;
+      btn.scrollIntoView && btn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       if (current !== t) { closePopover(); setTool(t); return; }      // other tools: first click just selects the tool
       if (t === 'move') return;                                       // Move has no dialog
-      togglePopover(t, btn);                                          // clicking the active tool again: dialog
+      togglePopover(t, btn.querySelector('.tb-ico') || btn);          // clicking the active tool again: dialog (its tail points at the icon)
     });
 
     // tooltips that show the one-key shortcuts
