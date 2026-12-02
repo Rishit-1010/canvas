@@ -789,3 +789,29 @@ button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focu
 .sel-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: 190px; padding: 6px; border-radius: 12px; background: #fff; border: 1px solid #E6E6EA; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
 .sel-menu button { border: 0; background: none; text-align: left; padding: 8px 10px; border-radius: 8px; font: 500 13px var(--font-ui); color: var(--navy); cursor: pointer; }
 .sel-menu button:hover { background: var(--lav-soft); }
+
+/* resistor: More Tools mode */
+.rc-seg.modes button { min-width: 112px; }
+.rc-tools { padding: 24px 32px 32px; }
+.rc-ttabs { display: flex; gap: 8px; flex-wrap: wrap; padding-bottom: 20px; border-bottom: 1px solid #E6EAF4; margin-bottom: 24px; }
+.rc-ttabs button { height: 38px; padding: 0 18px; border: 0; border-radius: 10px; background: #EEF1F8; color: #5A5F8B; font: 600 13px 'Inter', sans-serif; cursor: pointer; }
+.rc-ttabs button.on { background: #00084D; color: #fff; }
+.rc-tgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; }
+.rc-tform h2 { font: 700 22px 'Inter', sans-serif; }
+.rc-tform .rc-sub { margin: 8px 0 18px; }
+.rc-f { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.rc-f span { font: 700 11px 'Inter', sans-serif; color: #5A5F8B; text-transform: uppercase; letter-spacing: .1px; }
+.rc-f small { font: 500 12px 'Inter', sans-serif; color: #7C80A4; }
+.rc-fld { height: 48px; padding: 0 14px; border: 2px solid #D4D8E2; border-radius: 10px; background: #F8F9FC; font-size: 18px; color: #00084D; outline: none; width: 100%; }
+.rc-fld:focus { border-color: #00084D; background: #fff; }
+.rc-tres { background: #F4F6FB; border-radius: 16px; padding: 22px; align-self: start; }
+.rc-tout { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.rc-orow { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; background: #fff; border: 1px solid #EDF0F6; font: 600 13px 'Inter', sans-serif; color: #5A5F8B; }
+.rc-orow b { color: #00084D; font-size: 15px; text-align: right; }
+.rc-orow.big { background: #00084D; color: #C9CEFF; border-color: #00084D; } .rc-orow.big b { color: #fff; font-size: 22px; }
+.rc-sep { height: 1px; background: #E6EAF4; margin: 18px 0; }
+@media (max-width: 768px) {
+  .rc-tgrid { grid-template-columns: 1fr; gap: 20px; } .rc-tools { padding: 16px; }
+  .rc-ttabs { flex-wrap: nowrap; overflow-x: auto; } .rc-ttabs button { flex: none; }
+  .rc-seg.modes button { min-width: 0; font-size: 12px; }
+}

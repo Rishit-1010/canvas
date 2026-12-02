@@ -88,6 +88,7 @@
   const state = {
     mode: 'c2v',                                   // 'c2v' (colour → value) | 'v2c' (value → colour)
     bands: 6,                                      // 4 | 5 | 6
+    tool: 'std',                                   // which tool is open in the "More tools" mode
     focus: 0,                                      // focused band column (colour → value)
     colors: { 4: DEFAULTS[4].colors.slice(), 5: DEFAULTS[5].colors.slice(), 6: DEFAULTS[6].colors.slice() },
     value: { 4: '4.7', 5: '10.5', 6: '10.5' },     // typed value per band count (value → colour)
@@ -423,6 +424,138 @@
     if (n === 6 || n === 5 || n === 4) document.querySelectorAll('.rc-preset').forEach(b => b.classList.remove('on'));
   }
 
+
+  /* ---------------------------------------------------------
+     6b. More tools: standard values (E-series), SMD codes, series / parallel, LED resistor, voltage divider
+     --------------------------------------------------------- */
+  const E12 = [1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2];
+  const SERIES = { E12, E24, E96 };
+  /* "4.7k", "2M2", "470", "0.5 ohm" → ohms (NaN when unreadable) */
+  function parseOhms(text) {
+    const t = String(text).trim().replace(/[Ωω]|ohms?/gi, '').replace(/\s+/g, '');
+    const m = t.match(/^(\d*\.?\d+)([kKmMgGrR]?)(\d*)$/);
+    if (!m) return NaN;
+    const mult = { '': 1, k: 1e3, m: 1e6, g: 1e9, r: 1 }[m[2].toLowerCase()];
+    if (mult === undefined) return NaN;
+    return Number(m[1] + (m[3] ? '.' + m[3] : '')) * mult;                // "4k7" → 4.7k
+  }
+  /* nearest values of a series around v: { below, nearest, above } */
+  function nearestStd(v, list) {
+    const dec = Math.floor(Math.log10(v)), all = [];
+    for (let d = dec - 1; d <= dec + 1; d++) list.forEach(m => all.push(+(m * Math.pow(10, d)).toPrecision(6)));
+    const below = Math.max(...all.filter(x => x <= v * 1.0000001)), above = Math.min(...all.filter(x => x >= v * 0.9999999));
+    const nearest = Math.abs(below - v) <= Math.abs(above - v) ? below : above;
+    return { below, nearest, above };
+  }
+  const EIA_MULT = { Z: 0.001, Y: 0.01, R: 0.01, X: 0.1, S: 0.1, A: 1, B: 10, H: 10, C: 100, D: 1e3, E: 1e4, F: 1e5 };
+  /* decode an SMD marking */
+  function decodeSMD(code) {
+    const c = code.trim().toUpperCase();
+    if (!c) return null;
+    if (/^\d*R\d+$/.test(c)) return { ohms: Number(c.replace('R', '.')), kind: 'R notation' };           // 4R7 = 4.7 Ω
+    if (/^\d+M\d+$/.test(c)) return { ohms: Number(c.replace('M', '.')) * 1e6, kind: 'M notation' };
+    if (/^\d+K\d+$/.test(c)) return { ohms: Number(c.replace('K', '.')) * 1e3, kind: 'K notation' };
+    if (/^\d{3}$/.test(c)) return { ohms: Number(c.slice(0, 2)) * Math.pow(10, +c[2]), kind: '3-digit (2 digits + multiplier)' };
+    if (/^\d{4}$/.test(c)) return { ohms: Number(c.slice(0, 3)) * Math.pow(10, +c[3]), kind: '4-digit (3 digits + multiplier)' };
+    const e = c.match(/^(\d\d)([A-Z])$/);                                                                  // EIA-96: 01A … 96Z
+    if (e && +e[1] >= 1 && +e[1] <= 96 && EIA_MULT[e[2]] !== undefined) return { ohms: Math.round(E96[+e[1] - 1] * 100) * EIA_MULT[e[2]], kind: 'EIA-96 (1 %)' };
+    return null;
+  }
+  function encodeSMD(ohms) {
+    const out = [];
+    const code = (n, v) => { let d = v, e = 0; while (d >= Math.pow(10, n)) { d /= 10; e++; } return Number.isInteger(+d.toFixed(6)) && e <= 9 && d >= Math.pow(10, n - 1) ? String(Math.round(d)) + e : null; };
+    if (ohms < 10) out.push(['R notation', String(nice(ohms)).replace('.', 'R')]);
+    const c3 = ohms >= 10 ? code(2, ohms) : null, c4 = ohms >= 100 ? code(3, ohms) : null;
+    if (c3) out.push(['3-digit', c3]);
+    if (c4) out.push(['4-digit', c4]);
+    const i = E96.findIndex(m => { const base = Math.pow(10, Math.floor(Math.log10(ohms))); return Math.abs(m * base - ohms) / ohms < 0.001; });
+    if (i >= 0) {
+      const mant = Math.round(E96[i] * 100), exp = Math.round(Math.log10(ohms / mant));
+      const letter = Object.keys(EIA_MULT).find(k => Math.abs(Math.log10(EIA_MULT[k]) - exp) < 1e-9 && !['R', 'S', 'H'].includes(k));
+      if (letter) out.push(['EIA-96', String(i + 1).padStart(2, '0') + letter]);
+    }
+    return out;
+  }
+
+  const TOOLS = [['std', 'Standard values'], ['smd', 'SMD codes'], ['sp', 'Series / Parallel'], ['led', 'LED resistor'], ['div', 'Voltage divider']];
+  const T = { std: { v: '4.8k', s: 'E24' }, smd: { code: '472', val: '4.7k' }, sp: { list: '100, 220, 470' }, led: { vs: '5', vf: '2', i: '20' }, div: { vin: '5', r1: '10k', r2: '10k' } };
+
+  /* a labelled input row; every change re-runs `update` */
+  function field(label, obj, key, update, hint) {
+    const input = h('input', { class: 'rc-fld rc-mono', type: 'text', value: obj[key], spellcheck: 'false', 'aria-label': label });
+    input.addEventListener('input', () => { obj[key] = input.value; update(); });
+    return h('label', { class: 'rc-f' }, h('span', { text: label }), input, hint ? h('small', { text: hint }) : null);
+  }
+  const resRow = (k, v, big) => h('div', { class: 'rc-orow' + (big ? ' big' : '') }, h('span', { text: k }), h('b', { class: 'rc-mono', text: v }));
+
+  function viewTools() {
+    const tabs = h('div', { class: 'rc-ttabs' }, ...TOOLS.map(([id, label]) => h('button', {
+      class: id === state.tool ? 'on' : '', type: 'button', text: label, onclick: () => { state.tool = id; render(); }
+    })));
+    const out = h('div', { class: 'rc-tout', 'aria-live': 'polite' });
+    let form, title, blurb, update;
+    const bad = msg => out.replaceChildren(h('div', { class: 'rc-warn', text: msg }));
+
+    if (state.tool === 'std') {
+      title = 'Nearest standard value'; blurb = 'Real resistors come in preferred values. Enter any value to see the closest E12, E24 or E96 part.';
+      const t = T.std;
+      update = () => {
+        const v = parseOhms(t.v); if (!(v > 0)) return bad('Enter a value such as 4.8k, 2M2 or 470.');
+        const n = nearestStd(v, SERIES[t.s]);
+        out.replaceChildren(resRow('Nearest', fmt(n.nearest, 4) + ` (${nice((n.nearest - v) / v * 100, 3)}%)`, true), resRow('Next lower', fmt(n.below, 4)), resRow('Next higher', fmt(n.above, 4)));
+      };
+      const sel = h('select', { class: 'rc-fld rc-mono', 'aria-label': 'Series' }, ...['E12', 'E24', 'E96'].map(x => h('option', { value: x, text: x, selected: x === t.s })));
+      sel.addEventListener('change', () => { t.s = sel.value; update(); });
+      form = [field('Resistance', t, 'v', update, 'e.g. 4.8k, 2M2, 470'), h('label', { class: 'rc-f' }, h('span', { text: 'Series' }), sel)];
+    } else if (state.tool === 'smd') {
+      title = 'SMD resistor codes'; blurb = 'Decode the number printed on a surface-mount resistor, or find the code for a value.';
+      const t = T.smd, out2 = h('div', { class: 'rc-tout' });
+      update = () => {
+        const d = decodeSMD(t.code);
+        out.replaceChildren(d ? resRow('Value', fmt(d.ohms, 4), true) : h('div', { class: 'rc-warn', text: 'Not a valid code. Try 472, 1001, 4R7 or 01A.' }), d ? resRow('Format', d.kind) : null);
+        const v = parseOhms(t.val), codes = v > 0 ? encodeSMD(v) : [];
+        out2.replaceChildren(...(codes.length ? codes.map(([k, c]) => resRow(k, c)) : [h('div', { class: 'rc-warn', text: v > 0 ? 'No standard code for that value.' : 'Enter a value such as 4.7k.' })]));
+      };
+      form = [field('Code on the part', t, 'code', update, '3 / 4 digits, 4R7 or EIA-96 (e.g. 01A)'), h('div', { class: 'rc-sep' }),
+        field('…or a value to encode', t, 'val', update, 'e.g. 4.7k'), h('div', { class: 'rc-cap', text: 'CODES FOR THAT VALUE' }), out2];
+    } else if (state.tool === 'sp') {
+      title = 'Series & parallel'; blurb = 'List resistor values separated by commas to get their total in series and in parallel.';
+      const t = T.sp;
+      update = () => {
+        const vs = t.list.split(/[,;\s]+/).filter(Boolean).map(parseOhms);
+        if (!vs.length || vs.some(x => !(x > 0))) return bad('Enter values like 100, 4.7k, 1M (all above 0).');
+        const ser = vs.reduce((a, b) => a + b, 0), par = 1 / vs.reduce((a, b) => a + 1 / b, 0);
+        out.replaceChildren(resRow('In series', fmt(ser, 5), true), resRow('In parallel', fmt(par, 5), true), resRow('Resistors', String(vs.length)));
+      };
+      form = [field('Values', t, 'list', update, 'e.g. 100, 220, 4.7k')];
+    } else if (state.tool === 'led') {
+      title = 'LED series resistor'; blurb = 'Find the resistor that sets the LED current from a supply voltage.';
+      const t = T.led;
+      update = () => {
+        const vs = parseFloat(t.vs), vf = parseFloat(t.vf), i = parseFloat(t.i) / 1000;
+        if (!(vs > vf) || !(vf >= 0) || !(i > 0)) return bad('The supply must be higher than the LED voltage, and the current above 0.');
+        const r = (vs - vf) / i, std = nearestStd(r, E12).above, pw = (vs - vf) * i, real = (vs - vf) / std;
+        out.replaceChildren(resRow('Exact resistor', fmt(r, 4), true), resRow('Use (E12, next up)', fmt(std, 3) + ` → ${nice(real * 1000, 3)} mA`), resRow('Resistor power', nice(pw * 1000, 3) + ' mW'), resRow('Rating to use', pw <= 0.125 ? '¼ W (or ⅛ W)' : pw <= 0.25 ? '½ W' : '1 W or more'));
+      };
+      form = [field('Supply voltage (V)', t, 'vs', update), field('LED forward voltage (V)', t, 'vf', update, 'red ≈ 2, blue/white ≈ 3'), field('LED current (mA)', t, 'i', update, 'typically 10–20 mA')];
+    } else {
+      title = 'Voltage divider'; blurb = 'Two resistors in series split a voltage. Enter all three to get Vout.';
+      const t = T.div;
+      update = () => {
+        const vin = parseFloat(t.vin), r1 = parseOhms(t.r1), r2 = parseOhms(t.r2);
+        if (!(vin >= 0) || !(r1 > 0) || !(r2 > 0)) return bad('Enter Vin and two resistances, e.g. 5, 10k, 4.7k.');
+        const vout = vin * r2 / (r1 + r2);
+        out.replaceChildren(resRow('Vout', nice(vout, 4) + ' V', true), resRow('Current', nice(vin / (r1 + r2) * 1000, 4) + ' mA'), resRow('Total resistance', fmt(r1 + r2, 4)), resRow('R2 for 1/2 Vin', fmt(r1, 4)));
+      };
+      form = [field('Input voltage Vin (V)', t, 'vin', update), field('R1 (top)', t, 'r1', update, 'e.g. 10k'), field('R2 (bottom)', t, 'r2', update, 'e.g. 4.7k')];
+    }
+    update();
+    return [h('section', { class: 'rc-card rc-tools' }, tabs,
+      h('div', { class: 'rc-tgrid' },
+        h('div', { class: 'rc-tform' }, h('h2', { text: title }), h('p', { class: 'rc-sub', text: blurb }), ...form),
+        h('div', { class: 'rc-tres' }, h('div', { class: 'rc-cap', text: 'RESULT' }), out)))];
+  }
+
   /* ---------------------------------------------------------
      7. Page shell, events
      --------------------------------------------------------- */
@@ -441,12 +574,12 @@
       h('div', { class: 'rc-brand' },
         h('button', { class: 'rc-burger', type: 'button', 'aria-label': 'Open menu', 'data-open-sidebar': '', html: ICONS.burger || '' }),
         h('div', { class: 'rc-omega', html: ICONS.omega || 'Ω' }),
-        h('div', { class: 'rc-titles' }, h('h1', { text: 'Resistance Calculator' }), h('p', { text: SUBTITLE[state.mode][n] }))),
+        h('div', { class: 'rc-titles' }, h('h1', { text: 'Resistance Calculator' }), h('p', { text: state.mode === 'tools' ? 'Standard values, SMD codes, series / parallel, LED resistor & voltage divider' : SUBTITLE[state.mode][n] }))),
       h('div', { class: 'rc-switches' },
-        seg([[4, '4-Band'], [5, '5-Band'], [6, '6-Band']], n, 'rc-seg bands', v => { state.bands = v; state.focus = Math.min(state.focus, v - 1); render(); }),
-        seg([['c2v', 'Color → Value'], ['v2c', 'Value → Color']], state.mode, 'rc-seg modes', v => { state.mode = v; state.focus = 0; render(); })));
+        state.mode === 'tools' ? null : seg([[4, '4-Band'], [5, '5-Band'], [6, '6-Band']], n, 'rc-seg bands', v => { state.bands = v; state.focus = Math.min(state.focus, v - 1); render(); }),
+        seg([['c2v', 'Color → Value'], ['v2c', 'Value → Color'], ['tools', 'More Tools']], state.mode, 'rc-seg modes', v => { state.mode = v; state.focus = 0; render(); })));
     head.querySelector('[data-open-sidebar]').addEventListener('click', () => document.body.classList.add('sb-open'));
-    const body = h('div', { class: 'rc-body ' + state.mode + ' n' + n }, ...(state.mode === 'c2v' ? viewC2V() : viewV2C()));
+    const body = h('div', { class: 'rc-body ' + state.mode + ' n' + n }, ...(state.mode === 'c2v' ? viewC2V() : state.mode === 'v2c' ? viewV2C() : viewTools()));
     const keep = root.scrollTop;
     root.replaceChildren(h('div', { class: 'rc' }, head, body));
     root.scrollTop = keep;
