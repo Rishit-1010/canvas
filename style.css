@@ -75,8 +75,9 @@ canvas { position: absolute; left: 0; top: 0; }
 /* board switcher:  <  1/1  >  with the label "Board" below it */
 .tb-board { width: 120px; margin-left: -60px; }
 .tb-board .tb-ico { left: 0; width: 120px; border-radius: 0; background: none; }
-.board-num { font: 600 22px/1 'Source Serif 4', 'Source Serif Pro', Georgia, serif; min-width: 54px; text-align: center; letter-spacing: -.5px; }
+.board-num { font: 700 24px/1 'Source Serif 4', 'Source Serif Pro', Georgia, serif; min-width: 38px; text-align: center; letter-spacing: -.5px; }
 .tb-chev { width: 24px; height: 36px; padding: 0; border: 0; background: none; color: var(--navy); display: grid; place-items: center; border-radius: 6px; transition: transform .12s, opacity .15s; }
+.tb-chev svg { filter: drop-shadow(0 0 .5px currentColor); }
 .tb-chev:not(:disabled):active { transform: scale(.88); }
 .tb-chev:disabled { opacity: .3; cursor: default; }
 
@@ -777,3 +778,7 @@ input[type=range]::-moz-range-thumb { border: 0; box-shadow: 0 0 4px rgba(0, 4, 
   .rc-prev2 { padding: 18px 10px 8px; }
   .rc-calc { flex-direction: column; align-items: flex-start; padding: 14px 16px; } .rc-calc span { text-align: left; }
 }
+
+/* keyboard focus ring for every control (accessibility) */
+button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid #4C5BD4; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

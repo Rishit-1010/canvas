@@ -105,6 +105,7 @@
   let pop = { kind: null, anchor: null };
   let guides = [];                  // alignment guide lines shown while dragging: { x } or { y } (world units)
   let snapTarget = null;            // the point a drag is currently snapped to (shown as a ring)
+  let clip = null;                  // copied objects (JSON) for Ctrl+C / Ctrl+V
   let holdTimer = 0;                // "hold still to turn the stroke into a clean shape"
 
   /* ---------------------------------------------------------
@@ -588,6 +589,7 @@
     nextBtn.disabled = cur === boards.length - 1;
     undoBtn.disabled = !b.undo.length;
     redoBtn.disabled = !b.redo.length;
+    autosave();
   }
   function switchBoard(i) {
     if (i < 0 || i >= boards.length) return;
@@ -1636,34 +1638,55 @@
     c.width = bgCanvas.width; c.height = bgCanvas.height;
     const x = c.getContext('2d');
     x.drawImage(bgCanvas, 0, 0); x.drawImage(drawCanvas, 0, 0);
-    c.toBlob(b => download(b, `rishits-canvas-board-${cur + 1}.png`));
+    c.toBlob(b => download(b, `plott-x-board-${cur + 1}.png`));
+  }
+  /* turns all boards into plain JSON-safe data (used by "Save board file" and by autosave) */
+  function serialize() {
+    return {
+      app: 'plott-x', version: 1, current: cur,
+      boards: boards.map(b => ({ ox: b.ox, oy: b.oy, s: b.s, labelCount: b.labelCount, objects: b.objects, backdrop: { color: b.backdrop.color, pattern: b.backdrop.pattern, spacing: b.backdrop.spacing, src: b.backdrop.src } }))
+    };
+  }
+  /* rebuilds the boards from data made by serialize(); returns false when the data is not a board file */
+  function loadData(data) {
+    if (!data || !['plott-x', 'rishits-canvas'].includes(data.app) || !Array.isArray(data.boards) || !data.boards.length) return false;
+    boards = data.boards.map(sb => {
+      const b = newBoard();
+      Object.assign(b, { ox: +sb.ox || 0, oy: +sb.oy || 0, s: UI.clamp(+sb.s || 1, MIN_ZOOM, MAX_ZOOM), labelCount: sb.labelCount | 0, objects: Array.isArray(sb.objects) ? sb.objects : [] });
+      Object.assign(b.backdrop, sb.backdrop || {}); b.backdrop.img = null;
+      if (b.backdrop.src) { const im = new Image(); im.onload = () => renderBackdrop(); im.src = b.backdrop.src; b.backdrop.img = im; }
+      return b;
+    });
+    cur = UI.clamp(data.current | 0, 0, boards.length - 1);
+    clearSel(); renderInstruments(); renderAll(); updateBoardUI();
+    return true;
   }
   function saveFile() {
     finishText();
-    const data = {
-      app: 'rishits-canvas', version: 1, current: cur,
-      boards: boards.map(b => ({ ox: b.ox, oy: b.oy, s: b.s, labelCount: b.labelCount, objects: b.objects, backdrop: { color: b.backdrop.color, pattern: b.backdrop.pattern, spacing: b.backdrop.spacing, src: b.backdrop.src } }))
-    };
-    download(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'rishits-canvas-boards.json');
+    download(new Blob([JSON.stringify(serialize())], { type: 'application/json' }), 'plott-x-boards.json');
   }
   function openFile(file) {
     const rd = new FileReader();
     rd.onload = () => {
-      try {
-        const data = JSON.parse(rd.result);
-        if (data.app !== 'rishits-canvas' || !Array.isArray(data.boards) || !data.boards.length) throw new Error('bad file');
-        boards = data.boards.map(sb => {
-          const b = newBoard();
-          Object.assign(b, { ox: +sb.ox || 0, oy: +sb.oy || 0, s: UI.clamp(+sb.s || 1, MIN_ZOOM, MAX_ZOOM), labelCount: sb.labelCount | 0, objects: Array.isArray(sb.objects) ? sb.objects : [] });
-          Object.assign(b.backdrop, sb.backdrop || {}); b.backdrop.img = null;
-          if (b.backdrop.src) { const im = new Image(); im.onload = () => renderBackdrop(); im.src = b.backdrop.src; b.backdrop.img = im; }
-          return b;
-        });
-        cur = UI.clamp(data.current | 0, 0, boards.length - 1);
-        clearSel(); renderInstruments(); renderAll(); updateBoardUI();
-      } catch (err) { window.alert('Sorry, that file is not a valid Rishit\'s Canvas board file.'); }
+      let ok = false;
+      try { ok = loadData(JSON.parse(rd.result)); } catch (err) { ok = false; }
+      if (!ok) window.alert('Sorry, that file is not a valid PLOTT X board file.');
     };
     rd.readAsText(file);
+  }
+
+  /* Autosave: the boards are copied to the browser's localStorage a moment after every change,
+     and restored on the next visit. Everything is in try/catch because storage can be blocked or full. */
+  const SAVE_KEY = 'plottx.boards.v1';
+  let saveTimer = 0;
+  function autosave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify(serialize())); } catch (err) { /* storage full or blocked: ignore */ }
+    }, 600);
+  }
+  function restore() {
+    try { const raw = localStorage.getItem(SAVE_KEY); if (raw) loadData(JSON.parse(raw)); } catch (err) { /* ignore a broken save */ }
   }
 
   /* ---------------------------------------------------------
@@ -1732,7 +1755,14 @@
       else if ((k === 'delete' || k === 'backspace') && sel.length) { e.preventDefault(); deleteSelection(); }
       else if (k === 'enter' && state.tool === 'tools' && geoCtl.canFinish()) finishGeo();
       else if (mod && k === 'a') { e.preventDefault(); setTool('select'); sel = board().objects.filter(o => !o.erase && !o.hidden); requestRender(); }
+      else if (!mod && (k === '?' || (k === '/' && e.shiftKey))) toast('P pen · E eraser · V select · H move · S shapes · T text · Ctrl+Z/Y undo · Ctrl+C/V copy · Del delete');
       else if (mod && k === 'd') { e.preventDefault(); duplicateSelection(); }
+      else if (mod && k === 'c' && sel.length) { e.preventDefault(); clip = JSON.stringify(sel); toast('Copied'); }
+      else if (mod && k === 'v' && clip) {                                  // paste: copies appear slightly offset
+        e.preventDefault();
+        const st = 24 / board().s, made = JSON.parse(clip).map(o => { delete o.id; return translateObj(o, st, st); });
+        commit(board().objects.concat(made)); sel = made; requestRender();
+      }
       else if (!mod && sel.length && k.startsWith('arrow')) {                 // arrow keys nudge the selection (Shift = bigger steps)
         e.preventDefault();
         const st = (e.shiftKey ? 10 : 1) / board().s, dx = k === 'arrowleft' ? -st : k === 'arrowright' ? st : 0, dy = k === 'arrowup' ? -st : k === 'arrowdown' ? st : 0;
@@ -1746,6 +1776,8 @@
 
     window.addEventListener('resize', resize);
     setTool('pen');
+    restore();
+    try { if (!localStorage.getItem('plottx.tip')) { localStorage.setItem('plottx.tip', '1'); setTimeout(() => toast('Tip: click a tool once to select it, again to open its options. Press ? for shortcuts.'), 800); } } catch (err) { /* no storage: skip the tip */ }
     resize();
     updateBoardUI();
   }

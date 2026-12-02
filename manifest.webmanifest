@@ -1,0 +1,17 @@
+{
+  "name": "PLOTT X",
+  "short_name": "PLOTT X",
+  "description": "Whiteboard, graph calculator and resistance calculator",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#000455",
+  "icons": [
+    {
+      "src": "favicon.png",
+      "sizes": "42x42",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
