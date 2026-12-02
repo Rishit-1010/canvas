@@ -53,3 +53,6 @@
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
+
+/* a shared graph link (#g=…) opens straight on the graph calculator */
+if (location.hash.startsWith('#g=')) window.addEventListener('load', () => { const b = document.querySelector('[data-workspace=graph]'); if (b) b.click(); });

@@ -64,7 +64,10 @@
   const strip = r => { const o = {}; for (const k in r) if (k[0] !== '_') o[k] = r[k]; return o; };   // drop runtime fields (those starting with _)
   function load() {
     try {
-      const d = JSON.parse(localStorage.getItem(KEY) || 'null');
+      let d = null;
+      const m = location.hash.match(/^#g=(.+)$/);                         // a shared link wins over the saved graph
+      if (m) { try { d = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); } catch (e) { d = null; } }
+      if (!d) d = JSON.parse(localStorage.getItem(KEY) || 'null');
       if (!d || !Array.isArray(d.rows)) return false;
       st.rows = d.rows; st.settings = Object.assign({}, DEFAULT_SETTINGS, d.settings || {});
       if (d.view && isFinite(d.view.ox)) st.view = d.view;
@@ -567,7 +570,38 @@
     return out;
   }
   function drawPoint(c, it) { pointList(it).forEach(p => dot(c, X(p[0]), Y(p[1]), it.row.color)); }
+  /* least-squares fit of a table: linear (y = a·x + b) or quadratic (y = a·x² + b·x + c). Returns coefficients or null. */
+  function fitTable(pts, kind) {
+    const deg = kind === 'quad' ? 2 : 1, n = deg + 1;
+    if (pts.length < n) return null;
+    // normal equations  (AᵀA) c = Aᵀy, solved by Gaussian elimination
+    const M = Array.from({ length: n }, () => new Array(n + 1).fill(0));
+    for (const p of pts) for (let i = 0; i < n; i++) { for (let j = 0; j < n; j++) M[i][j] += Math.pow(p.x, i + j); M[i][n] += Math.pow(p.x, i) * p.y; }
+    for (let i = 0; i < n; i++) {
+      let piv = i; for (let k = i + 1; k < n; k++) if (Math.abs(M[k][i]) > Math.abs(M[piv][i])) piv = k;
+      if (Math.abs(M[piv][i]) < 1e-12) return null;
+      [M[i], M[piv]] = [M[piv], M[i]];
+      for (let k = 0; k < n; k++) if (k !== i) { const f = M[k][i] / M[i][i]; for (let j = i; j <= n; j++) M[k][j] -= f * M[i][j]; }
+    }
+    const co = M.map((row, i) => row[n] / row[i]);                         // co[i] multiplies x^i
+    const mean = pts.reduce((t, p) => t + p.y, 0) / pts.length;
+    let ssr = 0, sst = 0;
+    for (const p of pts) { const yh = co.reduce((t, a, i) => t + a * Math.pow(p.x, i), 0); ssr += (p.y - yh) ** 2; sst += (p.y - mean) ** 2; }
+    return { co, r2: sst ? 1 - ssr / sst : 1 };
+  }
+  const fitText = f => {
+    const t = v => (Math.abs(v) < 1e-9 ? '0' : String(+v.toPrecision(4))), [c0, c1, c2] = f.co;
+    return f.co.length === 2 ? `y = ${t(c1)}x` + (t(c0) === '0' ? '' : ` ${c0 < 0 ? '−' : '+'} ${t(Math.abs(c0))}`) : `y = ${t(c2)}x² ${c1 < 0 ? '−' : '+'} ${t(Math.abs(c1))}x ${c0 < 0 ? '−' : '+'} ${t(Math.abs(c0))}`;
+  };
   function drawTable(c, it) {
+    if (it.row.fit) {                                                      // best-fit curve across the visible x range
+      const f = fitTable(it.pts, it.row.fit);
+      if (f) {
+        c.save(); c.strokeStyle = it.row.color; c.lineWidth = 2; c.setLineDash([7, 5]); c.beginPath();
+        for (let px = 0; px <= W; px += 3) { const x = gx(px), y = f.co.reduce((t, a, i) => t + a * Math.pow(x, i), 0); px ? c.lineTo(px, Y(y)) : c.moveTo(px, Y(y)); }
+        c.stroke(); c.restore();
+      }
+    }
     if (it.row.line && it.pts.length > 1) {
       c.beginPath(); it.pts.forEach((p, i) => (i ? c.lineTo(X(p.x), Y(p.y)) : c.moveTo(X(p.x), Y(p.y)))); c.stroke();
     }
@@ -954,6 +988,8 @@
   }
 
   /* --- table row --- */
+  /* the numeric points of a table row (blank / invalid rows are skipped) */
+  const tableRowsToPts = r => (r.rows || []).map(rw => ({ x: parseFloat(rw[0]), y: parseFloat(rw[1]) })).filter(p => isFinite(p.x) && isFinite(p.y));
   function buildTableRow(r, main) {
     if (!r.rows) r.rows = [['', ''], ['', ''], ['', '']];
     const tbl = h('div', { class: 'g-table' });
@@ -990,7 +1026,22 @@
     render();
     const lineBtn = h('button', { class: 'g-chip' + (r.line ? ' on' : ''), type: 'button', text: 'Connect points' });
     lineBtn.addEventListener('click', () => { r.line = !r.line; lineBtn.classList.toggle('on', r.line); redraw(); save(); });
-    main.append(tbl, lineBtn);
+    // best-fit: off → linear → quadratic → off; the equation and R² appear under the table
+    const fitOut = h('div', { class: 'g-fit' });
+    const showFit = () => {
+      const pts = (r._r && r._r.pts) || [], f = r.fit ? fitTable(tableRowsToPts(r), r.fit) : null;
+      fitOut.textContent = r.fit ? (f ? `${fitText(f)}   (R² = ${+f.r2.toPrecision(4)})` : 'Add more points to fit a line') : '';
+      void pts;
+    };
+    const fitBtn = h('button', { class: 'g-chip' + (r.fit ? ' on' : ''), type: 'button', text: r.fit === 'quad' ? 'Best fit: quadratic' : r.fit ? 'Best fit: linear' : 'Best fit' });
+    fitBtn.addEventListener('click', () => {
+      r.fit = !r.fit ? 'lin' : r.fit === 'lin' ? 'quad' : undefined;
+      fitBtn.classList.toggle('on', !!r.fit); fitBtn.textContent = r.fit === 'quad' ? 'Best fit: quadratic' : r.fit ? 'Best fit: linear' : 'Best fit';
+      showFit(); redraw(); save();
+    });
+    tbl.addEventListener('input', () => setTimeout(showFit, 0));
+    showFit();
+    main.append(tbl, lineBtn, fitBtn, fitOut);
   }
 
   /* --- geometry objects drawn with the Tools tab, listed under the equations (like GeoGebra's Algebra view) --- */
@@ -1203,6 +1254,21 @@
   /* ---------------------------------------------------------
      7. Settings window
      --------------------------------------------------------- */
+  /* download what the graph canvas shows as a PNG (white background) */
+  function exportImage() {
+    const src = canvas(), out = document.createElement('canvas');
+    out.width = src.width; out.height = src.height;
+    const x = out.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, out.width, out.height); x.drawImage(src, 0, 0);
+    out.toBlob(b => { const a = h('a', { href: URL.createObjectURL(b), download: 'plott-x-graph.png' }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); });
+  }
+  /* a link that contains the whole graph (equations, tables, view) in its #hash; opening it restores the graph */
+  function shareLink(btn) {
+    const data = { rows: st.rows.filter(r => r.type !== 'image').map(strip), settings: st.settings, view: st.view, geo: { objects: st.geo.objects, labelCount: st.geo.labelCount }, colorCount: st.colorCount };
+    const url = location.href.split('#')[0] + '#g=' + encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(data)))));
+    const done = () => { const t = btn.textContent; btn.textContent = 'Link copied ✓'; setTimeout(() => { btn.textContent = t; }, 1400); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, () => window.prompt('Copy this link:', url));
+    else window.prompt('Copy this link:', url);
+  }
   function openSettings() {
     closePop();
     const S = st.settings;
@@ -1252,6 +1318,8 @@
         h('div', { class: 'g-set-foot' },
           h('button', { class: 'g-chip', type: 'button', text: 'Equal axes (1:1)', onclick: () => { const v = st.view, cy = gy(H / 2); setView({ ...v, sy: v.sx, oy: H / 2 + cy * v.sx }, false); fillBounds(); } }),
           h('button', { class: 'g-chip', type: 'button', text: 'Reset view', onclick: () => { setView(homeView(), false); fillBounds(); } }),
+          h('button', { class: 'g-chip', type: 'button', text: 'Export image', onclick: exportImage }),
+          h('button', { class: 'g-chip', type: 'button', text: 'Copy share link', onclick: e => shareLink(e.currentTarget) }),
           h('button', { class: 'g-chip', type: 'button', text: 'Reset settings', onclick: () => { Object.assign(S, DEFAULT_SETTINGS); close(); recompute(1); refreshRowStatus(); redraw(); save(); openSettings(); } }))));
     overlay.append(card);
     $('#ws-graph').appendChild(overlay);

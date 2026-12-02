@@ -815,3 +815,5 @@ button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focu
   .rc-ttabs { flex-wrap: nowrap; overflow-x: auto; } .rc-ttabs button { flex: none; }
   .rc-seg.modes button { min-width: 0; font-size: 12px; }
 }
+
+.g-fit { margin-top: 8px; font: 500 12px 'JetBrains Mono', monospace; color: #00084D; }
