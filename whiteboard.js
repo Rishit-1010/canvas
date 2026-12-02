@@ -276,6 +276,11 @@
     c.lineWidth = o.size || 2;
     c.lineCap = 'round'; c.lineJoin = 'round';
     setDash(c, o.dash, o.size);
+    if (o.rot && (o.type === 'shape' || o.type === 'text' || o.type === 'image')) {      // rotated objects turn around their own centre
+      const bb = bboxRaw(o);
+      const cx = (bb.x0 + bb.x1) / 2, cy = (bb.y0 + bb.y1) / 2;
+      c.translate(cx, cy); c.rotate(o.rot); c.translate(-cx, -cy);
+    }
 
     switch (o.type) {
       case 'stroke': {
@@ -365,7 +370,15 @@
   /* ---------------------------------------------------------
      7. Bounding boxes, key points and translation (for Select)
      --------------------------------------------------------- */
+  /* bounding box of an object; rotated shapes / text / images get the box around their turned corners */
   function bboxOf(o) {
+    const b = bboxRaw(o);
+    if (!o.rot || !(o.type === 'shape' || o.type === 'text' || o.type === 'image')) return b;
+    const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, cs = Math.cos(o.rot), sn = Math.sin(o.rot);
+    const pts = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].map(([x, y]) => [cx + (x - cx) * cs - (y - cy) * sn, cy + (x - cx) * sn + (y - cy) * cs]);
+    return { x0: Math.min(...pts.map(p => p[0])), y0: Math.min(...pts.map(p => p[1])), x1: Math.max(...pts.map(p => p[0])), y1: Math.max(...pts.map(p => p[1])) };
+  }
+  function bboxRaw(o) {
     const box = (xs, ys, pad = 0) => ({ x0: Math.min(...xs) - pad, y0: Math.min(...ys) - pad, x1: Math.max(...xs) + pad, y1: Math.max(...ys) + pad });
     switch (o.type) {
       case 'stroke': return box(o.pts.map(p => p.x), o.pts.map(p => p.y), o.size / 2);
@@ -409,6 +422,34 @@
       case 'text': case 'dot': case 'label': case 'image': mv(n); break;
       case 'curve': n.paths.forEach(pp => pp.forEach(mv)); break;
       case 'circle': case 'arc': case 'sector': n.cx += dx; n.cy += dy; break;
+    }
+    return n;
+  }
+
+  /* Scale / rotate an object about the point c. Returns a new object.
+     k = scale factor, ang = rotation in radians. Shapes, text and images keep an axis-aligned frame and carry o.rot instead. */
+  function transformObj(o, k, ang, c) {
+    const n = JSON.parse(JSON.stringify(o));
+    const cos = Math.cos(ang), sin = Math.sin(ang);
+    const tp = p => { const x = (p.x - c.x) * k, y = (p.y - c.y) * k; p.x = c.x + x * cos - y * sin; p.y = c.y + x * sin + y * cos; };
+    switch (n.type) {
+      case 'stroke': case 'poly': n.pts.forEach(tp); if (n.size) n.size = Math.max(1, n.size * k); break;
+      case 'curve': n.paths.forEach(pp => pp.forEach(tp)); break;
+      case 'seg': tp(n.a); tp(n.b); break;
+      case 'dot': case 'label': tp(n); break;
+      case 'circle': case 'arc': case 'sector': { const q = { x: n.cx, y: n.cy }; tp(q); n.cx = q.x; n.cy = q.y; n.r *= k; if (n.a0 !== undefined) { n.a0 += ang; n.a1 += ang; } break; }
+      case 'shape': case 'text': case 'image': {
+        const bb = bboxOf(n), mid = { x: (bb.x0 + bb.x1) / 2, y: (bb.y0 + bb.y1) / 2 };
+        if (n.type === 'shape' && LINE_KINDS.includes(n.kind)) { tp(n.a); tp(n.b); break; }      // lines simply move their ends
+        const q = { x: mid.x, y: mid.y }; tp(q);                                                  // where the centre ends up
+        if (n.type === 'shape') { n.a = { x: mid.x + (n.a.x - mid.x) * k, y: mid.y + (n.a.y - mid.y) * k }; n.b = { x: mid.x + (n.b.x - mid.x) * k, y: mid.y + (n.b.y - mid.y) * k }; }
+        else if (n.type === 'text') { n.size = Math.max(4, n.size * k); }
+        else { n.w *= k; n.h *= k; }
+        const nb = bboxOf(n), dx = q.x - (nb.x0 + nb.x1) / 2, dy = q.y - (nb.y0 + nb.y1) / 2;
+        const moved = translateObj(n, dx, dy);
+        moved.rot = (n.rot || 0) + ang;
+        return moved;
+      }
     }
     return n;
   }
@@ -524,6 +565,11 @@
       ov.save();
       ov.strokeStyle = '#000455'; ov.lineWidth = 1.5 * px; ov.setLineDash([6 * px, 4 * px]);
       ov.strokeRect(bb.x0, bb.y0, bb.x1 - bb.x0, bb.y1 - bb.y0);
+      ov.setLineDash([]); ov.fillStyle = '#fff'; ov.lineWidth = 1.5 * px;
+      const hs = handlePositions(bb);
+      ov.beginPath(); ov.moveTo((bb.x0 + bb.x1) / 2, bb.y0); ov.lineTo(hs.rot.x, hs.rot.y); ov.stroke();       // stem of the rotate handle
+      ov.beginPath(); ov.arc(hs.rot.x, hs.rot.y, 6 * px, 0, TAU); ov.fill(); ov.stroke();                     // rotate handle (round)
+      ov.beginPath(); ov.rect(hs.scale.x - 6 * px, hs.scale.y - 6 * px, 12 * px, 12 * px); ov.fill(); ov.stroke(); // resize handle (square)
       ov.restore();
     }
 
@@ -618,7 +664,7 @@
   /* ---------------------------------------------------------
      10. Selection
      --------------------------------------------------------- */
-  function clearSel() { sel = []; selBar.classList.remove('show'); }
+  function clearSel() { sel = []; closeMenu(); selBar.classList.remove('show'); }
 
   /* bounding box of the selection (optionally shifted by an ongoing move) */
   function selBox(withDrag) {
@@ -632,13 +678,20 @@
     return { x0: x0 - pad + dx, y0: y0 - pad + dy, x1: x1 + pad + dx, y1: y1 + pad + dy };
   }
 
+  /* positions (world units) of the rotate handle (above the box) and the resize handle (bottom-right corner) */
+  function handlePositions(bb) {
+    const px = 1 / board().s;
+    return { rot: { x: (bb.x0 + bb.x1) / 2, y: bb.y0 - 26 * px }, scale: { x: bb.x1, y: bb.y1 } };
+  }
+  const isLocked = list => list.some(o => o.locked);
+
   function updateSelBar() {
     if (!sel.length || (drag && drag.type === 'move')) { selBar.classList.remove('show'); return; }
     const bb = selBox(false), b = board();
     const sx0 = bb.x0 * b.s + b.ox, sx1 = bb.x1 * b.s + b.ox, sy0 = bb.y0 * b.s + b.oy, sy1 = bb.y1 * b.s + b.oy;
-    let x = (sx0 + sx1) / 2 - 48, y = sy0 - 58;
+    let x = (sx0 + sx1) / 2 - 74, y = sy0 - 88;
     if (y < 70) y = sy1 + 12;
-    x = UI.clamp(x, 8, W - 104); y = UI.clamp(y, 8, H - 140);
+    x = UI.clamp(x, 8, W - 160); y = UI.clamp(y, 8, H - 140);
     selBar.style.left = x + 'px'; selBar.style.top = y + 'px';
     selBar.classList.add('show');
   }
@@ -663,9 +716,67 @@
 
   function deleteSelection() {
     if (!sel.length) return;
+    if (isLocked(sel)) { toast('Locked — unlock it first'); return; }
     const gone = new Set(sel);
     commit(board().objects.filter(o => !gone.has(o)));
   }
+  /* ---------- arrange menu (⋯ button on the selection bar): layers, group, lock, align, distribute ---------- */
+  const withGroups = list => {                          // selecting one member of a group selects the whole group
+    const ids = new Set(list.filter(o => o.group).map(o => o.group));
+    return ids.size ? board().objects.filter(o => list.includes(o) || ids.has(o.group)) : list;
+  };
+  let menuEl = null;
+  function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+  /* replaces the selected objects by edited copies (one undo step) */
+  function editSel(fn) {
+    const map = new Map(sel.map(o => [o, fn(o)]));
+    commit(board().objects.map(o => map.get(o) || o));
+    sel = sel.map(o => map.get(o)); requestRender(); requestOverlay();
+  }
+  function alignSel(edge) {
+    const boxes = sel.map(o => [o, bboxOf(o)]);
+    const x0 = Math.min(...boxes.map(([, b]) => b.x0)), x1 = Math.max(...boxes.map(([, b]) => b.x1));
+    const y0 = Math.min(...boxes.map(([, b]) => b.y0)), y1 = Math.max(...boxes.map(([, b]) => b.y1));
+    const map = new Map(boxes.map(([o, b]) => {
+      let dx = 0, dy = 0;
+      if (edge === 'left') dx = x0 - b.x0; if (edge === 'right') dx = x1 - b.x1; if (edge === 'centre') dx = (x0 + x1) / 2 - (b.x0 + b.x1) / 2;
+      if (edge === 'top') dy = y0 - b.y0; if (edge === 'bottom') dy = y1 - b.y1; if (edge === 'middle') dy = (y0 + y1) / 2 - (b.y0 + b.y1) / 2;
+      return [o, translateObj(o, dx, dy)];
+    }));
+    commit(board().objects.map(o => map.get(o) || o)); sel = sel.map(o => map.get(o)); requestRender(); requestOverlay();
+  }
+  function distributeSel(axis) {                        // equal gaps between 3 or more objects
+    if (sel.length < 3) { toast('Select at least 3 objects'); return; }
+    const k = axis === 'h' ? ['x0', 'x1'] : ['y0', 'y1'];
+    const items = sel.map(o => [o, bboxOf(o)]).sort((p, q) => p[1][k[0]] - q[1][k[0]]);
+    const first = items[0][1][k[0]], last = items[items.length - 1][1][k[1]];
+    const total = items.reduce((t, [, b]) => t + (b[k[1]] - b[k[0]]), 0), gap = (last - first - total) / (items.length - 1);
+    let at = first;
+    const map = new Map(items.map(([o, b]) => { const d = at - b[k[0]]; at += (b[k[1]] - b[k[0]]) + gap; return [o, axis === 'h' ? translateObj(o, d, 0) : translateObj(o, 0, d)]; }));
+    commit(board().objects.map(o => map.get(o) || o)); sel = sel.map(o => map.get(o)); requestRender(); requestOverlay();
+  }
+  function toFront(front) {
+    const set = new Set(sel), rest = board().objects.filter(o => !set.has(o)), mine = board().objects.filter(o => set.has(o));
+    commit(front ? [...rest, ...mine] : [...mine, ...rest]); sel = mine; requestRender(); requestOverlay();
+  }
+  function openMenu() {
+    if (menuEl) { closeMenu(); return; }
+    const locked = isLocked(sel), grouped = sel.some(o => o.group);
+    const items = [
+      ['Bring to front', () => toFront(true)], ['Send to back', () => toFront(false)],
+      [grouped ? 'Ungroup' : 'Group', () => { const g = newId(); editSel(o => ({ ...o, group: grouped ? undefined : g })); }],
+      [locked ? 'Unlock' : 'Lock', () => editSel(o => ({ ...o, locked: locked ? undefined : true }))],
+      ['Align left', () => alignSel('left')], ['Align centre', () => alignSel('centre')], ['Align right', () => alignSel('right')],
+      ['Align top', () => alignSel('top')], ['Align middle', () => alignSel('middle')], ['Align bottom', () => alignSel('bottom')],
+      ['Distribute horizontally', () => distributeSel('h')], ['Distribute vertically', () => distributeSel('v')]
+    ];
+    menuEl = h('div', { class: 'sel-menu', role: 'menu' }, ...items.map(([label, fn]) => h('button', { type: 'button', role: 'menuitem', text: label, onclick: () => {
+      if (locked && label !== 'Unlock') { toast('Locked — unlock it first'); return; }
+      fn(); closeMenu();
+    } })));
+    selBar.append(menuEl);
+  }
+
   function duplicateSelection() {
     if (!sel.length) return;
     const copies = sel.map(o => { const n = translateObj(o, 24 / board().s, 24 / board().s); if (n.id) n.id = newId(); delete n.la; delete n.lb; return n; });
@@ -738,6 +849,16 @@
       case 'pan': b.ox = drag.ox + (s.x - drag.sx); b.oy = drag.oy + (s.y - drag.sy); requestRender(true); break;
       case 'shape': drag.b = smartShapeEnd(drag, w, e.shiftKey); requestOverlay(); break;
       case 'region': if (drag.mode === 'free') drag.pts.push(w); else drag.cur = w; requestOverlay(); break;
+      case 'xform': {                       // live resize / rotate: swap the selected objects for transformed copies
+        let k = 1, ang = 0;
+        if (drag.mode === 'scale') k = Math.max(0.05, dist(w, drag.c) / drag.d0);
+        else { ang = Math.atan2(w.y - drag.c.y, w.x - drag.c.x) - drag.a0; if (e.shiftKey) ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12); }
+        const map = new Map(drag.orig.map(o => [o, transformObj(o, k, ang, drag.c)]));
+        board().objects = drag.all.map(o => map.get(o) || o);
+        sel = drag.orig.map(o => map.get(o)); drag.moved = true;
+        requestRender(); requestOverlay();
+        break;
+      }
       case 'move': {
         let dx = w.x - drag.start.x, dy = w.y - drag.start.y;
         if (e.shiftKey && Math.abs(dx) > 0 && Math.abs(dy) > 0) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }   // Shift: straight moves only
@@ -779,6 +900,12 @@
         // a plain click selects the object under the pointer; a drag selects everything inside the area
         const reach = d.mode === 'free' ? Math.max(...d.pts.map(p => dist(p, d.start))) : dist(d.cur, d.start);
         if (reach * b.s < 4) { const hit = hitTest(d.start); sel = hit ? [hit] : []; } else sel = selectInRegion(d);
+        sel = withGroups(sel);
+        requestRender();
+        break;
+      }
+      case 'xform': {                       // finish: the pre-gesture list becomes one undo step
+        if (d.moved) { b.undo.push(d.all); b.redo = []; updateBoardUI(); }
         requestRender();
         break;
       }
@@ -855,8 +982,17 @@
   /* ----- select tool ----- */
   function selectDown(w) {
     if (sel.length) {
-      const bb = selBox(false);
+      const bb = selBox(false), hp = handlePositions(bb), r = 12 / board().s;
+      const onRot = dist(w, hp.rot) < r, onScale = dist(w, hp.scale) < r;
+      if (onRot || onScale) {                                                    // resize / rotate handle
+        if (isLocked(sel)) { toast('Locked — unlock it first'); return; }
+        const raw = selRawBox(), c = { x: (raw.x0 + raw.x1) / 2, y: (raw.y0 + raw.y1) / 2 };
+        drag = { type: 'xform', mode: onRot ? 'rot' : 'scale', c, start: w, all: board().objects, orig: sel.slice(), a0: Math.atan2(w.y - c.y, w.x - c.x), d0: Math.max(1, dist(w, c)) };
+        selBar.classList.remove('show'); closeMenu();
+        return;
+      }
       if (w.x >= bb.x0 && w.x <= bb.x1 && w.y >= bb.y0 && w.y <= bb.y1) {       // grab the selection to move it
+        if (isLocked(sel)) { toast('Locked — unlock it first'); return; }
         drag = { type: 'move', start: w, dx: 0, dy: 0, bb: selRawBox(), ids: new Set(sel.filter(o => o.id).map(o => o.id)) };
         selBar.classList.remove('show');
         return;
@@ -1740,6 +1876,7 @@
     undoBtn.onclick = undo; redoBtn.onclick = redo;
     prevBtn.onclick = () => switchBoard(cur - 1); nextBtn.onclick = () => switchBoard(cur + 1);
     $('#addBoard').onclick = addBoard; $('#delBoard').onclick = deleteBoard;
+    $('#selMore').onclick = openMenu;
     $('#selDelete').onclick = deleteSelection; $('#selCopy').onclick = duplicateSelection;
 
     // keyboard shortcuts (only while the whiteboard is showing and no input has focus)
@@ -1754,7 +1891,7 @@
       else if (mod && k === '0') { e.preventDefault(); zoomAt(1, { x: W / 2, y: H / 2 }); }
       else if ((k === 'delete' || k === 'backspace') && sel.length) { e.preventDefault(); deleteSelection(); }
       else if (k === 'enter' && state.tool === 'tools' && geoCtl.canFinish()) finishGeo();
-      else if (mod && k === 'a') { e.preventDefault(); setTool('select'); sel = board().objects.filter(o => !o.erase && !o.hidden); requestRender(); }
+      else if (mod && k === 'a') { e.preventDefault(); setTool('select'); sel = board().objects.filter(o => !o.erase && !o.hidden); requestRender(); requestOverlay(); }
       else if (!mod && (k === '?' || (k === '/' && e.shiftKey))) toast('P pen · E eraser · V select · H move · S shapes · T text · Ctrl+Z/Y undo · Ctrl+C/V copy · Del delete');
       else if (mod && k === 'd') { e.preventDefault(); duplicateSelection(); }
       else if (mod && k === 'c' && sel.length) { e.preventDefault(); clip = JSON.stringify(sel); toast('Copied'); }

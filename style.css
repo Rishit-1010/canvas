@@ -782,3 +782,10 @@ input[type=range]::-moz-range-thumb { border: 0; box-shadow: 0 0 4px rgba(0, 4, 
 /* keyboard focus ring for every control (accessibility) */
 button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid #4C5BD4; outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+/* selection bar "arrange" menu */
+.sel-more { font: 700 20px/1 var(--font-ui); color: var(--navy); background: #fff; }
+#selBar { position: absolute; }
+.sel-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: 190px; padding: 6px; border-radius: 12px; background: #fff; border: 1px solid #E6E6EA; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
+.sel-menu button { border: 0; background: none; text-align: left; padding: 8px 10px; border-radius: 8px; font: 500 13px var(--font-ui); color: var(--navy); cursor: pointer; }
+.sel-menu button:hover { background: var(--lav-soft); }
